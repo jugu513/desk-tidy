@@ -1,0 +1,38 @@
+name: build-windows
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+      - "latest"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run build
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: npx tauri build
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $exe = "src-tauri/target/release/DeskTidy.exe"
+          $dll = "src-tauri/target/release/WebView2Loader.dll"
+          if (Test-Path $dll) {
+            python dev/package.py --exe $exe --dll $dll
+          } else {
+            python dev/package.py --exe $exe
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeskTidy-portable
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt

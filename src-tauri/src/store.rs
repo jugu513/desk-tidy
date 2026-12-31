@@ -1,0 +1,1180 @@
+use crate::archive::{normalize_rules, plan_archive};
+use crate::models::*;
+use crate::mover::{
+    fmt_time, is_system_file, move_file, now_str, perform_moves, sanitize_folder_name, undo_batch_items, unique_path,
+    valid_file_name,
+};
+use crate::paths;
+use chrono::{DateTime, Local};
+use rand::Rng;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    {
+        let mut f = fs::File::create(&tmp).map_err(|e| format!("写入失败: {e}"))?;
+        f.write_all(bytes).map_err(|e| format!("写入失败: {e}"))?;
+        f.sync_all().ok();
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("保存失败: {e}")
+    })
+}
+
+fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let data = serde_json::to_vec_pretty(value).map_err(|e| format!("序列化失败: {e}"))?;
+    write_atomic(path, &data)
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let data = fs::read(path).ok()?;
+    match serde_json::from_slice(&data) {
+        Ok(v) => Some(v),
+        Err(_) => {
+            let mut bak = path.as_os_str().to_os_string();
+            bak.push(".corrupt");
+            let _ = fs::rename(path, PathBuf::from(bak));
+            None
+        }
+    }
+}
+
+pub fn dir_size(path: &Path) -> u64 {
+    let Ok(meta) = fs::metadata(path) else {
+        return 0;
+    };
+    if meta.is_file() {
+        return meta.len();
+    }
+    let mut total = 0u64;
+    if let Ok(rd) = fs::read_dir(path) {
+        for entry in rd.flatten() {
+            total += dir_size(&entry.path());
+        }
+    }
+    total
+}
+
+fn is_dir_empty(path: &Path) -> bool {
+    match fs::read_dir(path) {
+        Ok(mut rd) => rd.next().is_none(),
+        Err(_) => true,
+    }
+}
+
+fn move_path(from: &Path, to: &Path) -> Result<(), String> {
+    if !from.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    move_file(from, to)
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    ca.to_string_lossy().to_lowercase() == cb.to_string_lossy().to_lowercase()
+}
+
+const MAX_LIST: usize = 300;
+
+/// 读盒子文件夹里的条目（只读）。返回 (是否存在, 条目, 总数, 是否截断)
+pub fn list_folder(folder: &str) -> (bool, Vec<FileEntry>, usize, bool) {
+    let f = folder.trim();
+    if f.is_empty() {
+        return (false, Vec::new(), 0, false);
+    }
+    let dir = Path::new(f);
+    if !dir.is_dir() {
+        return (false, Vec::new(), 0, false);
+    }
+    let mut entries: Vec<FileEntry> = Vec::new();
+    if let Ok(rd) = fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if is_system_file(&name) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            let modified = meta
+                .modified()
+                .map(|t| fmt_time(DateTime::<Local>::from(t)))
+                .unwrap_or_default();
+            let ext = if meta.is_dir() {
+                String::new()
+            } else {
+                path.extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_lowercase()
+            };
+            entries.push(FileEntry {
+                name,
+                is_dir: meta.is_dir(),
+                size: if meta.is_dir() { 0 } else { meta.len() },
+                modified,
+                ext,
+            });
+        }
+    }
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    let total = entries.len();
+    let truncated = total > MAX_LIST;
+    if truncated {
+        entries.truncate(MAX_LIST);
+    }
+    (true, entries, total, truncated)
+}
+
+pub struct Store {
+    pub root_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub settings: Settings,
+    pub boxes: BoxesFile,
+    pub rules: ArchiveRules,
+    pub moves: MovesFile,
+}
+
+impl Store {
+    pub fn load() -> Store {
+        let root = paths::root_dir();
+        Self::load_at(root, None)
+    }
+
+    pub fn load_at(root_dir: PathBuf, data_dir_override: Option<PathBuf>) -> Store {
+        let _ = fs::create_dir_all(&root_dir);
+        let settings_path = root_dir.join("settings.json");
+        let had_settings = settings_path.exists();
+        let settings: Settings = read_json(&settings_path).unwrap_or_default();
+        if !had_settings {
+            let _ = write_json(&settings_path, &settings);
+        }
+        let data_dir = data_dir_override.unwrap_or_else(|| {
+            let custom = settings.data_dir.trim();
+            if custom.is_empty() {
+                root_dir.clone()
+            } else {
+                PathBuf::from(custom)
+            }
+        });
+        let _ = fs::create_dir_all(&data_dir);
+        let _ = fs::create_dir_all(data_dir.join("backups"));
+        let boxes: BoxesFile = read_json(&data_dir.join("boxes.json")).unwrap_or_default();
+        let rules: ArchiveRules = read_json(&data_dir.join("archive.json")).unwrap_or_default();
+        let moves: MovesFile = read_json(&data_dir.join("moves.json")).unwrap_or_default();
+        Store {
+            root_dir,
+            data_dir,
+            settings,
+            boxes,
+            rules: normalize_rules(rules),
+            moves,
+        }
+    }
+
+    pub fn backups_dir(&self) -> PathBuf {
+        self.data_dir.join("backups")
+    }
+
+    pub fn logs_dir(&self) -> PathBuf {
+        self.root_dir.join("logs")
+    }
+
+    pub fn paths_info(&self) -> PathsInfo {
+        paths::paths_info(&self.data_dir)
+    }
+
+    pub fn save_settings_file(&self) -> Result<(), String> {
+        write_json(&self.root_dir.join("settings.json"), &self.settings)
+    }
+
+    pub fn save_boxes_file(&self) -> Result<(), String> {
+        write_json(&self.data_dir.join("boxes.json"), &self.boxes)
+    }
+
+    pub fn save_rules_file(&self) -> Result<(), String> {
+        write_json(&self.data_dir.join("archive.json"), &self.rules)
+    }
+
+    pub fn save_moves_file(&self) -> Result<(), String> {
+        write_json(&self.data_dir.join("moves.json"), &self.moves)
+    }
+
+    // ---------- 分区盒子 ----------
+
+    fn box_dto(&self, meta: &BoxMeta) -> BoxDto {
+        let (exists, files, total, truncated) = list_folder(&meta.folder);
+        BoxDto {
+            id: meta.id.clone(),
+            name: meta.name.clone(),
+            color: meta.color.clone(),
+            folder: meta.folder.clone(),
+            opacity: meta.opacity,
+            pinned: meta.pinned,
+            visible: meta.visible,
+            window: meta.window.clone(),
+            created_at: meta.created_at.clone(),
+            exists,
+            files,
+            count: total,
+            truncated,
+        }
+    }
+
+    pub fn list_boxes(&self) -> Vec<BoxDto> {
+        self.boxes.boxes.iter().map(|b| self.box_dto(b)).collect()
+    }
+
+    pub fn get_box(&self, id: &str) -> Result<BoxDto, String> {
+        self.boxes
+            .boxes
+            .iter()
+            .find(|b| b.id == id)
+            .map(|b| self.box_dto(b))
+            .ok_or_else(|| "盒子不存在".to_string())
+    }
+
+    pub fn get_box_meta(&self, id: &str) -> Option<BoxMeta> {
+        self.boxes.boxes.iter().find(|b| b.id == id).cloned()
+    }
+
+    fn new_box_id(&self) -> String {
+        let base = format!("{}", Local::now().format("%Y%m%d%H%M%S"));
+        let cand = format!("{base}-{:04x}", rand::thread_rng().gen_range(0..0xffffu32));
+        if !self.boxes.boxes.iter().any(|b| b.id == cand) {
+            return cand;
+        }
+        format!("{base}-{:06x}", rand::thread_rng().gen_range(0..0xffffffu32))
+    }
+
+    pub fn save_box(&mut self, input: BoxInput) -> Result<BoxDto, String> {
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err("名称不能为空".into());
+        }
+        let name: String = name.chars().take(40).collect();
+        let desktop = paths::desktop_dir();
+        let raw_folder = input.folder.unwrap_or_default().trim().to_string();
+        let folder = if raw_folder.is_empty() {
+            let base = desktop.ok_or_else(|| "找不到桌面路径，请手动选择文件夹".to_string())?;
+            base.join(sanitize_folder_name(&name, "盒子"))
+        } else {
+            let p = PathBuf::from(&raw_folder);
+            if !p.is_absolute() {
+                return Err("文件夹请填绝对路径".into());
+            }
+            p
+        };
+        fs::create_dir_all(&folder).map_err(|e| format!("创建文件夹失败: {e}"))?;
+        let folder_str = folder.to_string_lossy().to_string();
+        let color = valid_color(input.color.as_deref().unwrap_or(&self.settings.default_color));
+        let opacity = input
+            .opacity
+            .unwrap_or(self.settings.default_opacity)
+            .clamp(0.3, 1.0);
+        let pinned = input.pinned.unwrap_or(self.settings.default_pinned);
+
+        if let Some(id) = input.id.as_deref().filter(|x| !x.is_empty()) {
+            let meta = self
+                .boxes
+                .boxes
+                .iter_mut()
+                .find(|b| b.id == id)
+                .ok_or_else(|| "盒子不存在".to_string())?;
+            meta.name = name;
+            meta.color = color;
+            meta.folder = folder_str;
+            meta.opacity = opacity;
+            meta.pinned = pinned;
+            let cloned = meta.clone();
+            self.save_boxes_file()?;
+            Ok(self.box_dto(&cloned))
+        } else {
+            let meta = BoxMeta {
+                id: self.new_box_id(),
+                name,
+                color,
+                folder: folder_str,
+                opacity,
+                pinned,
+                visible: true,
+                window: None,
+                created_at: now_str(),
+            };
+            self.boxes.boxes.push(meta.clone());
+            self.save_boxes_file()?;
+            Ok(self.box_dto(&meta))
+        }
+    }
+
+    pub fn delete_box(&mut self, id: &str) -> Result<(), String> {
+        let before = self.boxes.boxes.len();
+        self.boxes.boxes.retain(|b| b.id != id);
+        if self.boxes.boxes.len() == before {
+            return Err("盒子不存在".into());
+        }
+        self.save_boxes_file()
+    }
+
+    pub fn set_box_visible(&mut self, id: &str, visible: bool) -> Result<(), String> {
+        let meta = self
+            .boxes
+            .boxes
+            .iter_mut()
+            .find(|b| b.id == id)
+            .ok_or_else(|| "盒子不存在".to_string())?;
+        meta.visible = visible;
+        self.save_boxes_file()
+    }
+
+    pub fn set_all_boxes_visible(&mut self, visible: bool) -> Result<(), String> {
+        for b in self.boxes.boxes.iter_mut() {
+            b.visible = visible;
+        }
+        self.save_boxes_file()
+    }
+
+    pub fn any_box_visible(&self) -> bool {
+        self.boxes.boxes.iter().any(|b| b.visible)
+    }
+
+    pub fn set_box_window_state(&mut self, id: &str, state: WindowState) -> Result<(), String> {
+        let meta = self
+            .boxes
+            .boxes
+            .iter_mut()
+            .find(|b| b.id == id)
+            .ok_or_else(|| "盒子不存在".to_string())?;
+        meta.window = Some(state);
+        self.save_boxes_file()
+    }
+
+    // ---------- 归档规则 ----------
+
+    pub fn rules(&self) -> ArchiveRules {
+        self.rules.clone()
+    }
+
+    pub fn save_rules(&mut self, rules: ArchiveRules) -> Result<ArchiveRules, String> {
+        self.rules = normalize_rules(rules);
+        self.save_rules_file()?;
+        Ok(self.rules.clone())
+    }
+
+    pub fn preview_archive(&self) -> ArchivePreview {
+        let desktop = paths::desktop_dir();
+        let public = paths::public_desktop_dir();
+        match desktop {
+            Some(d) => plan_archive(&self.rules, &d, public.as_deref(), Local::now()),
+            None => ArchivePreview {
+                items: Vec::new(),
+                skipped: Vec::new(),
+                target_root: String::new(),
+                desktop_dir: String::new(),
+                public_dir: public.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+            },
+        }
+    }
+
+    // ---------- 移动与撤销 ----------
+
+    fn push_batch(&mut self, batch: MoveBatch) -> Result<(), String> {
+        let useful = batch.items.iter().any(|i| i.status == "moved" || i.status == "failed");
+        if !useful {
+            return Ok(());
+        }
+        self.moves.batches.insert(0, batch);
+        self.moves.batches.truncate(200);
+        self.save_moves_file()
+    }
+
+    pub fn list_batches(&self) -> Vec<MoveBatch> {
+        self.moves.batches.clone()
+    }
+
+    pub fn execute_archive(&mut self, items: Vec<ArchiveItem>) -> Result<MoveBatch, String> {
+        if items.is_empty() {
+            return Err("没有要移动的文件".into());
+        }
+        if items.len() > 5000 {
+            return Err("一次最多处理 5000 个文件".into());
+        }
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for it in &items {
+            let src = PathBuf::from(it.src.trim());
+            let dst = PathBuf::from(it.dst.trim());
+            if !dst.is_absolute() || src == dst {
+                return Err("预览数据不对，请重新预览".into());
+            }
+            pairs.push((src.to_string_lossy().to_string(), dst.to_string_lossy().to_string()));
+        }
+        let title = format!("一键归档（{} 个文件）", pairs.len());
+        let batch = perform_moves("archive", &title, &pairs, Local::now());
+        self.push_batch(batch.clone())?;
+        Ok(batch)
+    }
+
+    pub fn drop_to_box(&mut self, box_id: &str, paths: &[String]) -> Result<MoveBatch, String> {
+        let (name, folder) = {
+            let b = self
+                .boxes
+                .boxes
+                .iter()
+                .find(|b| b.id == box_id)
+                .ok_or_else(|| "盒子不存在".to_string())?;
+            (b.name.clone(), b.folder.clone())
+        };
+        if folder.trim().is_empty() {
+            return Err("这个盒子还没有设置文件夹".into());
+        }
+        let folder_path = PathBuf::from(&folder);
+        fs::create_dir_all(&folder_path).map_err(|e| format!("创建文件夹失败: {e}"))?;
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        let mut skipped: Vec<MoveRecord> = Vec::new();
+        for raw in paths {
+            let p = raw.trim();
+            if p.is_empty() {
+                continue;
+            }
+            let src = PathBuf::from(p);
+            let fname = src.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            let dst = folder_path.join(&fname);
+            let skip = |reason: &str| MoveRecord {
+                src: p.to_string(),
+                dst: dst.to_string_lossy().to_string(),
+                status: "skipped".into(),
+                message: reason.into(),
+                undone: false,
+                undo_message: String::new(),
+            };
+            if fname.is_empty() || !src.exists() {
+                skipped.push(skip("文件不存在"));
+                continue;
+            }
+            if src.is_dir() {
+                skipped.push(skip("只移动文件，文件夹请在资源管理器里移动"));
+                continue;
+            }
+            if src.parent().map(|par| same_dir(par, &folder_path)).unwrap_or(false) {
+                skipped.push(skip("已经在盒子里"));
+                continue;
+            }
+            pairs.push((p.to_string(), dst.to_string_lossy().to_string()));
+        }
+        let mut batch = perform_moves("drop", &format!("拖入「{}」", name), &pairs, Local::now());
+        if !skipped.is_empty() {
+            skipped.extend(batch.items);
+            batch.items = skipped;
+        }
+        self.push_batch(batch.clone())?;
+        Ok(batch)
+    }
+
+    pub fn undo_batch(&mut self, id: &str) -> Result<UndoResult, String> {
+        let idx = self
+            .moves
+            .batches
+            .iter()
+            .position(|b| b.id == id)
+            .ok_or_else(|| "找不到这条记录".to_string())?;
+        let mut batch = self.moves.batches[idx].clone();
+        if !batch.can_undo() {
+            return Err("这条记录已经撤销过了".into());
+        }
+        let result = undo_batch_items(&mut batch, Local::now());
+        self.moves.batches[idx] = batch;
+        self.save_moves_file()?;
+        Ok(result)
+    }
+
+    pub fn undo_last(&mut self) -> Result<UndoResult, String> {
+        let id = self
+            .moves
+            .batches
+            .iter()
+            .find(|b| b.can_undo())
+            .map(|b| b.id.clone())
+            .ok_or_else(|| "没有可以撤销的操作".to_string())?;
+        self.undo_batch(&id)
+    }
+
+    // ---------- 设置 / 数据 ----------
+
+    pub fn update_settings(&mut self, mut s: Settings) -> Result<Settings, String> {
+        s.last_backup = self.settings.last_backup.clone();
+        s.data_dir = self.settings.data_dir.clone();
+        s.theme = match s.theme.as_str() {
+            "light" | "dark" | "system" => s.theme,
+            _ => "system".into(),
+        };
+        s.default_color = valid_color(&s.default_color);
+        s.default_opacity = s.default_opacity.clamp(0.3, 1.0);
+        s.box_view = if s.box_view == "grid" { "grid".into() } else { "list".into() };
+        s.backup_keep = s.backup_keep.clamp(1, 100);
+        s.hotkey_toggle_all = s.hotkey_toggle_all.trim().to_string();
+        if s.hotkey_toggle_all.is_empty() {
+            return Err("热键不能为空".into());
+        }
+        self.settings = s;
+        self.save_settings_file()?;
+        Ok(self.settings.clone())
+    }
+
+    pub fn set_data_dir(&mut self, new_dir: &str) -> Result<Settings, String> {
+        let trimmed = new_dir.trim();
+        let target = if trimmed.is_empty() {
+            self.root_dir.clone()
+        } else {
+            PathBuf::from(trimmed)
+        };
+        if !target.is_absolute() {
+            return Err("请填绝对路径".into());
+        }
+        if target == self.data_dir {
+            return Ok(self.settings.clone());
+        }
+        fs::create_dir_all(&target).map_err(|e| format!("创建目录失败: {e}"))?;
+        if target != self.root_dir && !is_dir_empty(&target) {
+            return Err("目标文件夹不是空的，请选一个空文件夹".into());
+        }
+        for name in ["boxes.json", "archive.json", "moves.json", "backups"] {
+            move_path(&self.data_dir.join(name), &target.join(name))?;
+        }
+        self.data_dir = target.clone();
+        self.settings.data_dir = if target == self.root_dir {
+            String::new()
+        } else {
+            target.to_string_lossy().to_string()
+        };
+        self.save_settings_file()?;
+        Ok(self.settings.clone())
+    }
+
+    fn zip_add_file<W: Write + std::io::Seek>(zw: &mut zip::ZipWriter<W>, name: &str, path: &Path) -> Result<(), String> {
+        if !path.is_file() {
+            return Ok(());
+        }
+        let data = fs::read(path).map_err(|e| format!("读取失败: {e}"))?;
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zw.start_file(name, opts).map_err(|e| format!("打包失败: {e}"))?;
+        zw.write_all(&data).map_err(|e| format!("打包失败: {e}"))?;
+        Ok(())
+    }
+
+    pub fn create_backup(&mut self) -> Result<PathBuf, String> {
+        fs::create_dir_all(self.backups_dir()).map_err(|e| format!("创建备份目录失败: {e}"))?;
+        let ts = Local::now().format("%Y%m%d-%H%M%S%3f").to_string();
+        let mut path = self.backups_dir().join(format!("桌面整理-backup-{ts}.zip"));
+        let mut n = 2;
+        while path.exists() {
+            path = self.backups_dir().join(format!("桌面整理-backup-{ts}-{n}.zip"));
+            n += 1;
+        }
+        let tmp = self.backups_dir().join(format!(".backup-{ts}.tmp"));
+        {
+            let file = fs::File::create(&tmp).map_err(|e| format!("创建备份失败: {e}"))?;
+            let mut zw = zip::ZipWriter::new(file);
+            for name in ["boxes.json", "archive.json", "moves.json"] {
+                Self::zip_add_file(&mut zw, name, &self.data_dir.join(name))?;
+            }
+            Self::zip_add_file(&mut zw, "settings.json", &self.root_dir.join("settings.json"))?;
+            zw.finish().map_err(|e| format!("打包失败: {e}"))?;
+        }
+        fs::rename(&tmp, &path).map_err(|e| format!("保存备份失败: {e}"))?;
+        self.settings.last_backup = Some(now_str());
+        self.save_settings_file()?;
+        self.rotate_backups();
+        Ok(path)
+    }
+
+    fn backup_files(&self) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = fs::read_dir(self.backups_dir())
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|n| n.starts_with("桌面整理-backup-") && n.ends_with(".zip"))
+                            .unwrap_or(false)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        files.reverse();
+        files
+    }
+
+    fn rotate_backups(&self) {
+        let keep = self.settings.backup_keep.max(1) as usize;
+        let files = self.backup_files();
+        for old in files.into_iter().skip(keep) {
+            let _ = fs::remove_file(old);
+        }
+    }
+
+    pub fn backup_due(&self) -> bool {
+        let Some(raw) = self.settings.last_backup.as_deref() else {
+            return true;
+        };
+        let Ok(dt) = DateTime::parse_from_rfc3339(raw) else {
+            return true;
+        };
+        (Local::now() - dt.with_timezone(&Local)).num_hours() >= 24
+    }
+
+    pub fn clear_backups(&mut self) -> Result<(), String> {
+        for f in self.backup_files() {
+            let _ = fs::remove_file(f);
+        }
+        self.settings.last_backup = None;
+        self.save_settings_file()
+    }
+
+    pub fn export_zip(&self, dest: &Path) -> Result<PathBuf, String> {
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+        }
+        let tmp = dest.with_extension("zip.tmp");
+        {
+            let file = fs::File::create(&tmp).map_err(|e| format!("创建导出文件失败: {e}"))?;
+            let mut zw = zip::ZipWriter::new(file);
+            for name in ["boxes.json", "archive.json", "moves.json"] {
+                Self::zip_add_file(&mut zw, name, &self.data_dir.join(name))?;
+            }
+            let manifest = serde_json::json!({
+                "app": "桌面整理",
+                "version": 1,
+                "exported_at": now_str()
+            });
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("manifest.json", opts).map_err(|e| format!("打包失败: {e}"))?;
+            zw.write_all(manifest.to_string().as_bytes())
+                .map_err(|e| format!("打包失败: {e}"))?;
+            zw.finish().map_err(|e| format!("打包失败: {e}"))?;
+        }
+        fs::rename(&tmp, dest).map_err(|e| format!("保存导出文件失败: {e}"))?;
+        Ok(dest.to_path_buf())
+    }
+
+    pub fn import_path(&mut self, path: &Path) -> Result<ImportResult, String> {
+        if !path.is_file() {
+            return Err("找不到导入文件".into());
+        }
+        let is_zip = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("zip"))
+            .unwrap_or(false);
+        if !is_zip {
+            return Err("只支持 .zip 备份文件".into());
+        }
+        let file = fs::File::open(path).map_err(|e| format!("打开失败: {e}"))?;
+        let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("不是有效的 zip: {e}"))?;
+        let mut texts: BTreeMap<String, String> = BTreeMap::new();
+        for i in 0..archive.len() {
+            let Ok(mut f) = archive.by_index(i) else {
+                continue;
+            };
+            if f.is_dir() || f.size() > 20 * 1024 * 1024 {
+                continue;
+            }
+            let Some(enclosed) = f.enclosed_name() else {
+                continue;
+            };
+            let name = enclosed.to_string_lossy().replace('\\', "/");
+            if !matches!(name.as_str(), "boxes.json" | "archive.json" | "moves.json") {
+                continue;
+            }
+            let mut s = String::new();
+            if f.read_to_string(&mut s).is_ok() {
+                texts.insert(name, s);
+            }
+        }
+        if texts.is_empty() {
+            return Err("这个 zip 里没有桌面整理的数据".into());
+        }
+        let mut imported_boxes = 0usize;
+        let mut imported_batches = 0usize;
+        let mut skipped = 0usize;
+
+        if let Some(raw) = texts.get("archive.json") {
+            if let Ok(rules) = serde_json::from_str::<ArchiveRules>(raw) {
+                self.rules = normalize_rules(rules);
+                self.save_rules_file()?;
+            }
+        }
+        if let Some(raw) = texts.get("boxes.json") {
+            if let Ok(bf) = serde_json::from_str::<BoxesFile>(raw) {
+                for mut b in bf.boxes {
+                    if b.name.trim().is_empty() || !b.folder.trim().is_empty() && !Path::new(&b.folder).is_absolute() {
+                        skipped += 1;
+                        continue;
+                    }
+                    if b.id.is_empty() || self.boxes.boxes.iter().any(|x| x.id == b.id) {
+                        b.id = self.new_box_id();
+                    }
+                    b.name = b.name.trim().chars().take(40).collect();
+                    b.color = valid_color(&b.color);
+                    b.opacity = b.opacity.clamp(0.3, 1.0);
+                    b.window = None;
+                    b.visible = true;
+                    if b.created_at.is_empty() {
+                        b.created_at = now_str();
+                    }
+                    self.boxes.boxes.push(b);
+                    imported_boxes += 1;
+                }
+                self.save_boxes_file()?;
+            }
+        }
+        if let Some(raw) = texts.get("moves.json") {
+            if let Ok(mf) = serde_json::from_str::<MovesFile>(raw) {
+                for b in mf.batches {
+                    if b.id.is_empty() || self.moves.batches.iter().any(|x| x.id == b.id) {
+                        skipped += 1;
+                        continue;
+                    }
+                    self.moves.batches.push(b);
+                    imported_batches += 1;
+                }
+                self.moves.batches.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+                self.moves.batches.truncate(200);
+                self.save_moves_file()?;
+            }
+        }
+        Ok(ImportResult {
+            boxes: imported_boxes,
+            batches: imported_batches,
+            skipped,
+        })
+    }
+
+    pub fn data_usage(&self) -> DataUsage {
+        let backups = self.backup_files();
+        DataUsage {
+            paths: self.paths_info(),
+            data_bytes: dir_size(&self.data_dir),
+            backups_bytes: dir_size(&self.backups_dir()),
+            backup_count: backups.len(),
+            webview_bytes: dir_size(&paths::webview_dir()),
+            program_bytes: dir_size(&paths::program_dir()),
+            box_count: self.boxes.boxes.len(),
+            batch_count: self.moves.batches.len(),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn unique_target(&self, dir: &Path, name: &str) -> PathBuf {
+        if !valid_file_name(name) {
+            return dir.join("invalid");
+        }
+        unique_path(dir, name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn new_store() -> (tempfile::TempDir, Store) {
+        let dir = tempdir().unwrap();
+        let store = Store::load_at(dir.path().to_path_buf(), Some(dir.path().to_path_buf()));
+        (dir, store)
+    }
+
+    fn make_box(store: &mut Store, name: &str, folder: &Path) -> BoxDto {
+        store
+            .save_box(BoxInput {
+                id: None,
+                name: name.into(),
+                color: Some("blue".into()),
+                folder: Some(folder.to_string_lossy().to_string()),
+                opacity: None,
+                pinned: None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn box_crud_and_window_state() {
+        let (dir, mut store) = new_store();
+        let folder = dir.path().join("盒子\\工作");
+        let b = make_box(&mut store, "工作", &folder);
+        assert_eq!(b.name, "工作");
+        assert_eq!(b.color, "blue");
+        assert!(folder.is_dir());
+        assert!(b.exists);
+        assert_eq!(store.list_boxes().len(), 1);
+
+        fs::write(folder.join("周报.docx"), b"x").unwrap();
+        fs::write(folder.join("desktop.ini"), b"x").unwrap();
+        let refreshed = store.get_box(&b.id).unwrap();
+        assert_eq!(refreshed.count, 1);
+        assert_eq!(refreshed.files[0].name, "周报.docx");
+
+        // 改名、换色、换文件夹
+        let folder2 = dir.path().join("盒子\\重要");
+        let updated = store
+            .save_box(BoxInput {
+                id: Some(b.id.clone()),
+                name: "重要".into(),
+                color: Some("pink".into()),
+                folder: Some(folder2.to_string_lossy().to_string()),
+                opacity: Some(0.8),
+                pinned: Some(false),
+            })
+            .unwrap();
+        assert_eq!(updated.name, "重要");
+        assert_eq!(updated.color, "pink");
+        assert_eq!(updated.opacity, 0.8);
+        assert!(!updated.pinned);
+        assert!(folder2.is_dir());
+        assert_eq!(store.list_boxes().len(), 1);
+
+        store
+            .set_box_window_state(
+                &b.id,
+                WindowState {
+                    x: 10,
+                    y: 20,
+                    w: 300,
+                    h: 320,
+                    monitor: "DISPLAY1".into(),
+                    scale: 1.25,
+                },
+            )
+            .unwrap();
+        assert_eq!(store.get_box(&b.id).unwrap().window.unwrap().x, 10);
+
+        store.set_box_visible(&b.id, false).unwrap();
+        assert!(!store.any_box_visible());
+        store.set_all_boxes_visible(true).unwrap();
+        assert!(store.any_box_visible());
+
+        // 删盒子不删文件
+        fs::write(folder2.join("重要资料.txt"), b"keep").unwrap();
+        store.delete_box(&b.id).unwrap();
+        assert!(store.list_boxes().is_empty());
+        assert!(folder2.join("重要资料.txt").is_file());
+    }
+
+    #[test]
+    fn box_name_required_and_folder_absolute() {
+        let (_dir, mut store) = new_store();
+        assert!(store
+            .save_box(BoxInput {
+                id: None,
+                name: "  ".into(),
+                color: None,
+                folder: Some("/tmp/x".into()),
+                opacity: None,
+                pinned: None,
+            })
+            .is_err());
+        let err = store.save_box(BoxInput {
+            id: None,
+            name: "相对".into(),
+            color: None,
+            folder: Some("relative/folder".into()),
+            opacity: None,
+            pinned: None,
+        });
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn drop_files_to_box_moves_conflict_renames_and_undo() {
+        let (dir, mut store) = new_store();
+        let desktop = dir.path().join("Desktop");
+        let box_folder = desktop.join("工作");
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(&box_folder).unwrap();
+        fs::write(box_folder.join("报告.docx"), b"old").unwrap();
+        let src = desktop.join("报告.docx");
+        fs::write(&src, b"new").unwrap();
+        let folder_src = desktop.join("项目文件夹");
+        fs::create_dir_all(&folder_src).unwrap();
+        let other = desktop.join("照片.png");
+        fs::write(&other, b"png").unwrap();
+
+        let b = make_box(&mut store, "工作", &box_folder);
+        let batch = store
+            .drop_to_box(
+                &b.id,
+                &[
+                    src.to_string_lossy().to_string(),
+                    folder_src.to_string_lossy().to_string(),
+                    other.to_string_lossy().to_string(),
+                    box_folder.join("报告.docx").to_string_lossy().to_string(),
+                ],
+            )
+            .unwrap();
+        assert_eq!(batch.kind, "drop");
+        assert_eq!(batch.moved_count(), 2);
+        assert!(!src.exists());
+        assert_eq!(fs::read(box_folder.join("报告 (1).docx")).unwrap(), b"new");
+        assert_eq!(fs::read(box_folder.join("报告.docx")).unwrap(), b"old");
+        assert!(box_folder.join("照片.png").is_file());
+        // 文件夹跳过、已在盒子里跳过
+        assert!(batch.items.iter().any(|i| i.status == "skipped" && i.message.contains("文件夹")));
+        assert!(batch.items.iter().any(|i| i.status == "skipped" && i.message == "已经在盒子里"));
+        assert_eq!(store.list_batches().len(), 1);
+
+        // 撤销：文件回到桌面
+        let res = store.undo_batch(&batch.id).unwrap();
+        assert_eq!(res.restored, 2);
+        assert!(src.is_file());
+        assert!(other.is_file());
+        assert!(!box_folder.join("照片.png").exists());
+        assert_eq!(fs::read(box_folder.join("报告.docx")).unwrap(), b"old");
+        assert_eq!(store.list_batches()[0].undone_count(), 2);
+        assert!(store.undo_batch(&batch.id).is_err());
+        assert!(store.undo_last().is_err());
+    }
+
+    #[test]
+    fn archive_execute_and_undo_restores_all() {
+        let (dir, mut store) = new_store();
+        let desktop = dir.path().join("Desktop");
+        let public = dir.path().join("PublicDesktop");
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(&public).unwrap();
+        let files = ["报告.docx", "照片.png", "资料.zip", "setup.exe", "音乐.mp3", "微信.lnk", "说明.txt"];
+        for f in files {
+            fs::write(desktop.join(f), f.as_bytes()).unwrap();
+        }
+        fs::write(public.join("公共文档.pdf"), b"pdf").unwrap();
+        fs::write(desktop.join("desktop.ini"), b"sys").unwrap();
+        fs::create_dir_all(desktop.join("不动的文件夹")).unwrap();
+        fs::write(desktop.join("不动的文件夹").join("内部.txt"), b"x").unwrap();
+
+        // 关掉按时间，避免测试运行时文件年龄影响
+        let mut rules = store.rules();
+        rules.by_time = false;
+        rules.include_public = true;
+        store.save_rules(rules).unwrap();
+
+        let preview = plan_archive(&store.rules, &desktop, Some(&public), Local::now());
+        assert_eq!(preview.items.len(), 8);
+        let batch = store.execute_archive(preview.items.clone()).unwrap();
+        assert_eq!(batch.moved_count(), 8);
+        assert!(desktop.join("整理").join("文档").join("报告.docx").is_file());
+        assert!(desktop.join("整理").join("文档").join("说明.txt").is_file());
+        assert!(desktop.join("整理").join("图片").join("照片.png").is_file());
+        assert!(desktop.join("整理").join("压缩包").join("资料.zip").is_file());
+        assert!(desktop.join("整理").join("安装包").join("setup.exe").is_file());
+        assert!(desktop.join("整理").join("音视频").join("音乐.mp3").is_file());
+        assert!(desktop.join("整理").join("其他").join("微信.lnk").is_file());
+        assert!(desktop.join("整理").join("文档").join("公共文档.pdf").is_file());
+        // 系统文件和文件夹没动
+        assert!(desktop.join("desktop.ini").is_file());
+        assert!(desktop.join("不动的文件夹").join("内部.txt").is_file());
+        // 桌面上原来 7 个文件都不在了
+        for f in files {
+            assert!(!desktop.join(f).exists(), "{f} 应该被移走");
+        }
+
+        let res = store.undo_last().unwrap();
+        assert_eq!(res.restored, 8);
+        assert!(res.skipped.is_empty());
+        for f in files {
+            assert!(desktop.join(f).is_file(), "{f} 应该还原");
+        }
+        assert!(public.join("公共文档.pdf").is_file());
+        // 撤销后第二批不能再撤销
+        assert!(store.undo_last().is_err());
+    }
+
+    #[test]
+    fn undo_skips_when_original_position_occupied() {
+        let (dir, mut store) = new_store();
+        let desktop = dir.path().join("Desktop");
+        let box_folder = desktop.join("工作");
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(&box_folder).unwrap();
+        let a = desktop.join("a.txt");
+        let b = desktop.join("b.txt");
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        let bx = make_box(&mut store, "工作", &box_folder);
+        let batch = store
+            .drop_to_box(
+                &bx.id,
+                &[a.to_string_lossy().to_string(), b.to_string_lossy().to_string()],
+            )
+            .unwrap();
+        assert_eq!(batch.moved_count(), 2);
+        // 原位被新文件占用
+        fs::write(&a, b"new file occupies").unwrap();
+        let res = store.undo_batch(&batch.id).unwrap();
+        assert_eq!(res.restored, 1);
+        assert_eq!(res.skipped.len(), 1);
+        assert_eq!(res.skipped[0].reason, "原位置已有同名文件");
+        assert!(b.is_file());
+        assert_eq!(fs::read(&a).unwrap(), b"new file occupies");
+        assert!(box_folder.join("a.txt").is_file());
+        // 剩下那项原位仍被占用：再次撤销仍跳过，文件留在盒子里
+        let res2 = store.undo_batch(&batch.id).unwrap();
+        assert_eq!(res2.restored, 0);
+        assert_eq!(res2.skipped.len(), 1);
+        assert_eq!(fs::read(&a).unwrap(), b"new file occupies");
+        assert!(box_folder.join("a.txt").is_file());
+        // 清理占用后可以重试
+        fs::remove_file(&a).unwrap();
+        let res3 = store.undo_batch(&batch.id).unwrap();
+        assert_eq!(res3.restored, 1);
+        assert_eq!(fs::read(&a).unwrap(), b"a");
+        assert!(!box_folder.join("a.txt").exists());
+    }
+
+    #[test]
+    fn undo_last_picks_latest_batch_only() {
+        let (dir, mut store) = new_store();
+        let desktop = dir.path().join("Desktop");
+        let f1 = desktop.join("一.txt");
+        let f2 = desktop.join("二.txt");
+        fs::create_dir_all(&desktop).unwrap();
+        fs::write(&f1, b"1").unwrap();
+        fs::write(&f2, b"2").unwrap();
+        let box_folder = desktop.join("盒子");
+        let bx = make_box(&mut store, "盒子", &box_folder);
+        let b1 = store
+            .drop_to_box(&bx.id, &[f1.to_string_lossy().to_string()])
+            .unwrap();
+        let b2 = store
+            .drop_to_box(&bx.id, &[f2.to_string_lossy().to_string()])
+            .unwrap();
+        assert_eq!(store.list_batches()[0].id, b2.id);
+        let r = store.undo_last().unwrap();
+        assert_eq!(r.restored, 1);
+        assert!(f2.is_file());
+        assert!(!f1.exists());
+        let r2 = store.undo_last().unwrap();
+        assert_eq!(r2.restored, 1);
+        assert!(f1.is_file());
+        assert_eq!(r2.batch.id, b1.id);
+    }
+
+    #[test]
+    fn archive_execute_rejects_empty_and_bad_dst() {
+        let (_dir, mut store) = new_store();
+        assert!(store.execute_archive(vec![]).is_err());
+        let bad = vec![ArchiveItem {
+            src: "/tmp/a.txt".into(),
+            dst: "relative/a.txt".into(),
+            name: "a.txt".into(),
+            category: "文档".into(),
+            size: 0,
+            modified: String::new(),
+            age_days: 0,
+            renamed: false,
+            from_public: false,
+        }];
+        assert!(store.execute_archive(bad).is_err());
+    }
+
+    #[test]
+    fn rules_save_normalizes() {
+        let (_dir, mut store) = new_store();
+        let mut r = store.rules();
+        r.older_days = 0;
+        r.older_folder = "旧".into();
+        r.by_time = false;
+        let saved = store.save_rules(r).unwrap();
+        assert_eq!(saved.older_days, 1);
+        assert!(!saved.by_time);
+        let reloaded = Store::load_at(store.root_dir.clone(), Some(store.data_dir.clone()));
+        assert!(!reloaded.rules.by_time);
+        assert_eq!(reloaded.rules.older_folder, "旧");
+    }
+
+    #[test]
+    fn backup_rotation_and_export_import() {
+        let (dir, mut store) = new_store();
+        let box_folder = dir.path().join("盒子\\工作");
+        make_box(&mut store, "工作", &box_folder);
+        store.update_settings(Settings { backup_keep: 2, ..Default::default() }).unwrap();
+        let p1 = store.create_backup().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let p2 = store.create_backup().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let p3 = store.create_backup().unwrap();
+        assert!(!p1.exists());
+        assert!(p2.exists() && p3.exists());
+        assert_eq!(store.backup_files().len(), 2);
+
+        let export = dir.path().join("export.zip");
+        store.export_zip(&export).unwrap();
+        let dir2 = tempdir().unwrap();
+        let mut store2 = Store::load_at(dir2.path().to_path_buf(), Some(dir2.path().to_path_buf()));
+        let res = store2.import_path(&export).unwrap();
+        assert_eq!(res.boxes, 1);
+        assert_eq!(store2.list_boxes().len(), 1);
+        assert_eq!(store2.list_boxes()[0].name, "工作");
+        // 再导一次会换新 id，不覆盖
+        let res2 = store2.import_path(&export).unwrap();
+        assert_eq!(res2.boxes, 1);
+        assert_eq!(store2.list_boxes().len(), 2);
+        assert_ne!(store2.list_boxes()[0].id, store2.list_boxes()[1].id);
+
+        store2.clear_backups().unwrap();
+        assert_eq!(store2.backup_files().len(), 0);
+    }
+
+    #[test]
+    fn set_data_dir_moves_files() {
+        let (dir, mut store) = new_store();
+        let box_folder = dir.path().join("盒子\\工作");
+        make_box(&mut store, "工作", &box_folder);
+        let target = dir.path().join("新数据目录");
+        let s = store.set_data_dir(&target.to_string_lossy()).unwrap();
+        assert_eq!(s.data_dir, target.to_string_lossy().to_string());
+        assert!(target.join("boxes.json").is_file());
+        assert!(store.list_boxes().len() == 1);
+        // 非空目录拒绝
+        let target2 = dir.path().join("非空");
+        fs::create_dir_all(&target2).unwrap();
+        fs::write(target2.join("x.txt"), b"x").unwrap();
+        assert!(store.set_data_dir(&target2.to_string_lossy()).is_err());
+        // 相对路径拒绝
+        assert!(store.set_data_dir("relative").is_err());
+    }
+
+    #[test]
+    fn data_usage_counts() {
+        let (dir, mut store) = new_store();
+        let box_folder = dir.path().join("盒子\\工作");
+        make_box(&mut store, "工作", &box_folder);
+        let u = store.data_usage();
+        assert_eq!(u.box_count, 1);
+        assert_eq!(u.batch_count, 0);
+        assert!(u.data_bytes > 0);
+        assert_eq!(u.paths.data_dir, store.data_dir.to_string_lossy().to_string());
+    }
+}

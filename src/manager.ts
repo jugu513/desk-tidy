@@ -1,0 +1,615 @@
+import { api, onEvent } from "./api";
+import { APP_NAME, APP_VERSION } from "./config";
+import { isTauri } from "./env";
+import { applyAppTheme, BOX_COLORS } from "./theme";
+import type { ArchiveItem, ArchivePreview, ArchiveRules, BoxDto, MoveBatch, Settings, UndoResult } from "./types";
+import { $, basename, escapeHtml, formatDateTime, formatRelative, iconSvg, modalAlert, modalConfirm, toast } from "./ui";
+import { windowReady } from "./win";
+
+type Tab = "boxes" | "archive" | "logs";
+
+export async function mountManager(root: HTMLElement, label: string): Promise<void> {
+  let settings: Settings | null = null;
+  let boxes: BoxDto[] = [];
+  let rules: ArchiveRules | null = null;
+  let batches: MoveBatch[] = [];
+  let tab: Tab = "boxes";
+  let preview: ArchivePreview | null = null;
+  let selected: Set<string> = new Set();
+
+  root.innerHTML = `
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="brand"><span class="brand-mark">${iconSvg("box", 18)}</span><span>桌面整理</span></div>
+        <nav class="nav">
+          <button class="nav-item" data-tab="boxes">${iconSvg("box", 15)}<span>分区盒子</span></button>
+          <button class="nav-item" data-tab="archive">${iconSvg("archive", 15)}<span>一键归档</span></button>
+          <button class="nav-item" data-tab="logs">${iconSvg("logs", 15)}<span>移动日志</span></button>
+        </nav>
+        <div class="side-foot">
+          <button class="btn btn-primary btn-block" data-act="new-box">${iconSvg("plus", 14)} 新建盒子</button>
+          <button class="btn btn-block" data-act="settings">${iconSvg("gear", 14)} 设置</button>
+          <div class="version-line">${APP_NAME} v${APP_VERSION}</div>
+        </div>
+      </aside>
+      <main class="main"><div class="content" id="content"></div></main>
+    </div>`;
+
+  const content = $("#content", root);
+
+  function setTab(t: Tab): void {
+    tab = t;
+    document.querySelectorAll(".nav-item").forEach((el) => el.classList.toggle("active", (el as HTMLElement).dataset.tab === t));
+    render();
+  }
+
+  function render(): void {
+    if (tab === "boxes") renderBoxes();
+    if (tab === "archive") renderArchive();
+    if (tab === "logs") renderLogs();
+  }
+
+  async function refreshBoxes(): Promise<void> {
+    boxes = await api.listBoxes();
+    if (tab === "boxes") render();
+  }
+
+  async function refreshBatches(): Promise<void> {
+    batches = await api.listBatches();
+    if (tab === "logs") render();
+  }
+
+  // ---------- 分区盒子 ----------
+
+  function renderBoxes(): void {
+    const cards = boxes.length
+      ? boxes
+          .map((b) => {
+            const c = BOX_COLORS.find((x) => x.key === b.color) || BOX_COLORS[0];
+            const chips = b.files
+              .slice(0, 3)
+              .map((f) => `<span class="file-chip">${escapeHtml(f.name)}</span>`)
+              .join("");
+            return `<article class="box-item" data-id="${escapeHtml(b.id)}">
+              <span class="box-swatch" style="background:${c.light.paper};color:${c.light.ink};border-color:${c.light.accent}">${iconSvg("box", 18)}</span>
+              <div class="box-main" data-act="show">
+                <div class="box-head">
+                  <strong>${escapeHtml(b.name)}</strong>
+                  ${b.visible ? "" : `<span class="pill muted">已隐藏</span>`}
+                  ${b.pinned ? `<span class="pill">置顶</span>` : ""}
+                  ${b.exists ? "" : `<span class="pill muted">文件夹不存在</span>`}
+                </div>
+                <div class="box-path" title="${escapeHtml(b.folder)}">${escapeHtml(b.folder)}</div>
+                <div class="box-meta"><span>${b.count} 项</span>${chips}${b.count > 3 ? "<span>…</span>" : ""}</div>
+              </div>
+              <div class="box-actions">
+                <button class="btn btn-sm" data-act="open-folder">打开文件夹</button>
+                <button class="btn btn-sm" data-act="edit">编辑</button>
+                <button class="icon-btn" data-act="toggle-visible" title="${b.visible ? "隐藏" : "显示"}">${iconSvg(b.visible ? "eye" : "eyeOff", 14)}</button>
+                <button class="icon-btn danger" data-act="delete-box" title="删除盒子">${iconSvg("trash", 14)}</button>
+              </div>
+            </article>`;
+          })
+          .join("")
+      : `<div class="empty"><div class="empty-title">还没有分区盒子</div><div class="empty-sub">点「新建盒子」，桌面上会多一个半透明分区；把文件拖进去，就移动到对应文件夹。</div></div>`;
+    content.innerHTML = `
+      <header class="topbar">
+        <div><h1>分区盒子</h1><p class="sub">共 ${boxes.length} 个。盒子只是桌面上的分区，把文件拖进去才移动；删盒子不会删文件。</p></div>
+        <div class="toolbar">
+          <button class="btn btn-primary" data-act="new-box">${iconSvg("plus", 14)} 新建盒子</button>
+          <button class="btn" data-act="show-all">显示全部</button>
+          <button class="btn" data-act="hide-all">隐藏全部</button>
+        </div>
+      </header>
+      <div class="box-grid">${cards}</div>`;
+  }
+
+  function openBoxDialog(existing?: BoxDto): void {
+    const wrap = document.createElement("div");
+    wrap.className = "modal-mask";
+    const name = existing?.name || "";
+    const folder = existing?.folder || "";
+    const color = existing?.color || settings?.default_color || "yellow";
+    const opacity = existing?.opacity ?? settings?.default_opacity ?? 0.92;
+    const pinned = existing?.pinned ?? settings?.default_pinned ?? true;
+    wrap.innerHTML = `
+      <div class="modal-box modal-form" role="dialog" aria-modal="true">
+        <h3>${existing ? "编辑盒子" : "新建盒子"}</h3>
+        <label>名称<input type="text" class="in-name" value="${escapeHtml(name)}" placeholder="例如：工作、素材、待处理" /></label>
+        <label>文件夹
+          <div class="row-input"><input type="text" class="in-folder" value="${escapeHtml(folder)}" placeholder="留空 = 桌面\\名称" /><button type="button" class="btn btn-sm" data-v="pick">选择…</button></div>
+        </label>
+        <div class="field-row"><span>颜色</span><div class="swatches">${BOX_COLORS.map(
+          (c) => `<button type="button" class="swatch ${c.key === color ? "on" : ""}" data-box-color="${c.key}" title="${c.name}" style="background:${c.light.paper}"></button>`,
+        ).join("")}</div></div>
+        <div class="field-row"><span>透明度</span><input type="range" class="in-opacity" min="0.35" max="1" step="0.01" value="${opacity}" /><b class="op-val">${Math.round(opacity * 100)}%</b></div>
+        <label class="check"><input type="checkbox" class="in-pinned" ${pinned ? "checked" : ""} /> 置顶显示</label>
+        <div class="modal-actions">
+          <button class="btn" data-v="cancel">取消</button>
+          <button class="btn btn-primary" data-v="save">${existing ? "保存" : "创建"}</button>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    let picked = color;
+    const close = () => wrap.remove();
+    wrap.addEventListener("input", (e) => {
+      const t = e.target as HTMLElement;
+      if (t.classList.contains("in-opacity")) {
+        const label = wrap.querySelector(".op-val");
+        if (label) label.textContent = `${Math.round(Number((t as HTMLInputElement).value) * 100)}%`;
+      }
+    });
+    wrap.addEventListener("click", (e) => {
+      const t = e.target as HTMLElement;
+      if (t === wrap || t.dataset.v === "cancel") return close();
+      const sw = t.closest("[data-box-color]") as HTMLElement | null;
+      if (sw) {
+        picked = sw.dataset.boxColor || "yellow";
+        wrap.querySelectorAll(".swatch").forEach((x) => x.classList.toggle("on", x === sw));
+        return;
+      }
+      if (t.dataset.v === "pick") {
+        void api.pickFolder("选择盒子对应的文件夹").then((p) => {
+          if (p) (wrap.querySelector(".in-folder") as HTMLInputElement).value = p;
+          else if (!isTauri) toast("浏览器预览里请直接填写文件夹路径");
+        });
+        return;
+      }
+      if (t.dataset.v === "save") {
+        const nameVal = (wrap.querySelector(".in-name") as HTMLInputElement).value.trim();
+        if (!nameVal) {
+          toast("名称不能为空");
+          return;
+        }
+        const folderVal = (wrap.querySelector(".in-folder") as HTMLInputElement).value.trim();
+        const op = Number((wrap.querySelector(".in-opacity") as HTMLInputElement).value);
+        const pin = (wrap.querySelector(".in-pinned") as HTMLInputElement).checked;
+        void api
+          .saveBox({ id: existing?.id ?? null, name: nameVal, color: picked, folder: folderVal, opacity: op, pinned: pin })
+          .then(async () => {
+            close();
+            await refreshBoxes();
+            toast(existing ? "已保存" : "盒子已创建");
+          })
+          .catch((err) => toast(String(err)));
+      }
+    });
+    setTimeout(() => (wrap.querySelector(".in-name") as HTMLInputElement)?.focus(), 30);
+  }
+
+  // ---------- 一键归档 ----------
+
+  function rulesFormHtml(r: ArchiveRules): string {
+    const rows = r.categories
+      .map(
+        (c) => `<tr data-cat="${escapeHtml(c.key)}">
+          <td><input type="checkbox" data-cat-enabled ${c.enabled ? "checked" : ""} /></td>
+          <td><input type="text" data-cat-name value="${escapeHtml(c.name)}" /></td>
+          <td><input type="text" data-cat-folder value="${escapeHtml(c.folder)}" /></td>
+          <td><input type="text" data-cat-exts value="${escapeHtml(c.exts.join(", "))}" ${c.key === "other" ? 'placeholder="兜底：没匹配到的文件都归到这里"' : ""} /></td>
+        </tr>`,
+      )
+      .join("");
+    return `
+      <header class="topbar"><div><h1>一键归档</h1><p class="sub">按扩展名和修改时间把桌面文件收进文件夹。先预览，确认后才移动；只移动，不删除。</p></div></header>
+      <div class="panel">
+        <h3>规则</h3>
+        <p class="panel-sub">只处理桌面和公共桌面里的文件，不移动文件夹，不碰 desktop.ini 这类系统文件。</p>
+        <label class="switch-row"><div><b>按扩展名归类</b><span>按下面的分类移动到对应文件夹</span></div><input type="checkbox" id="rule-by-ext" ${r.by_ext ? "checked" : ""} /></label>
+        <label class="switch-row"><div><b>按修改时间归档</b><span>超过指定天数没修改的文件，优先移到归档文件夹</span></div><input type="checkbox" id="rule-by-time" ${r.by_time ? "checked" : ""} /></label>
+        <div class="form-grid">
+          <label>超过多少天没修改<input type="number" id="rule-older-days" min="1" max="3650" value="${r.older_days}" /></label>
+          <label>归档文件夹名<input type="text" id="rule-older-folder" value="${escapeHtml(r.older_folder)}" /></label>
+          <label>归档到哪里<input type="text" id="rule-target-root" value="${escapeHtml(r.target_root)}" placeholder="留空 = 桌面\\整理" /></label>
+        </div>
+        <label class="check"><input type="checkbox" id="rule-public" ${r.include_public ? "checked" : ""} /> 同时处理公共桌面（%PUBLIC%\\Desktop）</label>
+        <div class="rule-table-wrap"><table class="rule-table" id="rule-table">
+          <thead><tr><th>启用</th><th>分类</th><th>目标文件夹</th><th>扩展名（逗号分隔）</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>
+        <div class="row-actions"><button class="btn" id="save-rules">保存规则</button><span class="muted-line">改了规则先保存，再点下面的预览。</span></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>预览</h3><button class="btn btn-primary" id="preview-btn">${iconSvg("search", 14)} 预览将移动的文件</button></div>
+        <p class="panel-sub">预览只读，不动文件。目标重名时自动加 (1)(2)，不覆盖已有文件。</p>
+        <div id="preview-area">${previewHtml()}</div>
+      </div>`;
+  }
+
+  function previewHtml(): string {
+    if (!preview) return `<div class="muted-line">点「预览」列出将要移动的文件。执行前不会动任何文件。</div>`;
+    const p = preview;
+    const total = p.items.length;
+    const rows = p.items
+      .map((it) => {
+        const rel = it.dst.startsWith(p.target_root) ? it.dst.slice(p.target_root.length).replace(/^[\\/]+/, "") : it.dst;
+        return `<tr data-src="${escapeHtml(it.src)}">
+          <td><input type="checkbox" class="pv-check" ${selected.has(it.src) ? "checked" : ""} /></td>
+          <td><span class="pv-name">${escapeHtml(it.name)}</span>${it.from_public ? ` <span class="pill muted">公共桌面</span>` : ""}</td>
+          <td>${escapeHtml(it.category)}</td>
+          <td class="pv-dst" title="${escapeHtml(it.dst)}">${escapeHtml(rel)}${it.renamed ? ` <span class="pill muted">重名已编号</span>` : ""}</td>
+          <td class="pv-time">${formatRelative(it.modified)}</td>
+        </tr>`;
+      })
+      .join("");
+    const skipped = p.skipped.length
+      ? `<details class="skipped-box"><summary>跳过 ${p.skipped.length} 项</summary><ul>${p.skipped
+          .slice(0, 60)
+          .map((s) => `<li><b>${escapeHtml(s.name)}</b> · ${escapeHtml(s.reason)}</li>`)
+          .join("")}${p.skipped.length > 60 ? `<li>还有 ${p.skipped.length - 60} 项…</li>` : ""}</ul></details>`
+      : "";
+    const table = total
+      ? `<div class="pv-table-wrap"><table class="pv-table">
+          <thead><tr><th><input type="checkbox" id="pv-all" ${selected.size === total && total > 0 ? "checked" : ""} /></th><th>文件</th><th>分类</th><th>移动到</th><th>修改时间</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>`
+      : `<div class="muted-line">桌面和公共桌面没有符合规则的文件。</div>`;
+    return `
+      <div class="pv-summary">
+        <div><span>桌面</span><code>${escapeHtml(p.desktop_dir || "（未找到桌面）")}</code></div>
+        <div><span>归档到</span><code>${escapeHtml(p.target_root || "—")}</code></div>
+        <div><span>结果</span><b>将移动 ${total} 个文件</b>，跳过 ${p.skipped.length} 项</div>
+      </div>
+      ${table}
+      ${skipped}
+      <div class="row-actions">
+        <button class="btn btn-primary" id="execute-btn" ${selected.size === 0 ? "disabled" : ""}>执行归档（${selected.size} 个）</button>
+        <span class="muted-line">移动后可在「移动日志」里整批撤销。</span>
+      </div>`;
+  }
+
+  function renderArchive(): void {
+    if (!rules) return;
+    content.innerHTML = rulesFormHtml(rules);
+  }
+
+  function renderPreviewArea(): void {
+    const area = document.getElementById("preview-area");
+    if (area) area.innerHTML = previewHtml();
+  }
+
+  function collectRules(): ArchiveRules | null {
+    if (!rules) return null;
+    const val = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value ?? "";
+    const chk = (id: string) => Boolean((document.getElementById(id) as HTMLInputElement | null)?.checked);
+    const rows = Array.from(document.querySelectorAll<HTMLElement>("#rule-table tr[data-cat]"));
+    const categories = rows.map((tr) => ({
+      key: tr.dataset.cat || "",
+      name: (tr.querySelector("[data-cat-name]") as HTMLInputElement).value.trim(),
+      folder: (tr.querySelector("[data-cat-folder]") as HTMLInputElement).value.trim(),
+      exts: (tr.querySelector("[data-cat-exts]") as HTMLInputElement).value
+        .split(/[,，\s]+/)
+        .map((s) => s.trim().replace(/^\./, "").toLowerCase())
+        .filter(Boolean),
+      enabled: (tr.querySelector("[data-cat-enabled]") as HTMLInputElement).checked,
+    }));
+    return {
+      version: 1,
+      by_ext: chk("rule-by-ext"),
+      by_time: chk("rule-by-time"),
+      older_days: Number(val("rule-older-days")) || rules.older_days,
+      older_folder: val("rule-older-folder"),
+      target_root: val("rule-target-root"),
+      include_public: chk("rule-public"),
+      categories,
+    };
+  }
+
+  async function saveRulesFromForm(showToast = false): Promise<ArchiveRules | null> {
+    const r = collectRules();
+    if (!r) return null;
+    try {
+      rules = await api.saveRules(r);
+      if (showToast) toast("规则已保存");
+      return rules;
+    } catch (e) {
+      toast(String(e));
+      return null;
+    }
+  }
+
+  async function doPreview(): Promise<void> {
+    const saved = await saveRulesFromForm();
+    if (!saved) return;
+    try {
+      preview = await api.previewArchive();
+      selected = new Set(preview.items.map((it) => it.src));
+      render();
+    } catch (e) {
+      toast(String(e));
+    }
+  }
+
+  async function doExecute(): Promise<void> {
+    if (!preview || !selected.size) return;
+    const p = preview;
+    const items: ArchiveItem[] = p.items.filter((it) => selected.has(it.src));
+    const ok = await modalConfirm({
+      title: "执行归档",
+      message: `将移动 ${items.length} 个文件到：\n${p.target_root}\n移动后可以在「移动日志」里整批撤销。`,
+      details: items.slice(0, 8).map((it) => `${it.name} → ${it.category}`),
+      more: items.length > 8 ? `还有 ${items.length - 8} 个` : undefined,
+      confirmText: `移动 ${items.length} 个文件`,
+    });
+    if (!ok) return;
+    try {
+      const batch = await api.executeArchive(items);
+      const moved = batch.items.filter((i) => i.status === "moved").length;
+      const skipped = batch.items.filter((i) => i.status === "skipped").length;
+      const failed = batch.items.filter((i) => i.status === "failed").length;
+      preview = null;
+      selected.clear();
+      boxes = await api.listBoxes();
+      batches = await api.listBatches();
+      setTab("logs");
+      toast(`已移动 ${moved} 个${skipped ? `，跳过 ${skipped} 个` : ""}${failed ? `，失败 ${failed} 个` : ""}`);
+    } catch (e) {
+      toast(String(e));
+    }
+  }
+
+  // ---------- 移动日志 ----------
+
+  function batchStatus(b: MoveBatch): { text: string; cls: string } {
+    const moved = b.items.filter((i) => i.status === "moved").length;
+    const undone = b.items.filter((i) => i.status === "moved" && i.undone).length;
+    if (moved === 0) return { text: "没有移动", cls: "muted" };
+    if (undone === 0) return { text: "未撤销", cls: "" };
+    if (undone === moved) return { text: "已撤销", cls: "muted" };
+    return { text: `部分撤销 ${undone}/${moved}`, cls: "muted" };
+  }
+
+  function renderLogs(): void {
+    const anyUndo = batches.some((b) => b.items.some((i) => i.status === "moved" && !i.undone));
+    const list = batches.length
+      ? batches
+          .map((b) => {
+            const moved = b.items.filter((i) => i.status === "moved").length;
+            const skipped = b.items.filter((i) => i.status === "skipped").length;
+            const failed = b.items.filter((i) => i.status === "failed").length;
+            const can = b.items.some((i) => i.status === "moved" && !i.undone);
+            const st = batchStatus(b);
+            const items = b.items
+              .map((it) => {
+                const stLabel = it.status === "moved" ? (it.undone ? "已还原" : "已移动") : it.status === "skipped" ? "跳过" : "失败";
+                const extra = it.status === "moved" ? (it.undone ? it.undo_message : "") : it.message;
+                return `<li class="rec rec-${it.status} ${it.undone ? "rec-undone" : ""}">
+                  <span class="rec-st">${stLabel}</span>
+                  <span class="rec-name" title="${escapeHtml(it.src)}">${escapeHtml(basename(it.src))}</span>
+                  <span class="rec-arrow">→</span>
+                  <span class="rec-dst" title="${escapeHtml(it.dst)}">${escapeHtml(it.dst)}</span>
+                  ${extra ? `<span class="rec-msg">${escapeHtml(extra)}</span>` : ""}
+                </li>`;
+              })
+              .join("");
+            return `<article class="batch-item" data-id="${escapeHtml(b.id)}">
+              <div class="batch-head">
+                <span class="pill">${b.kind === "archive" ? "归档" : "拖入"}</span>
+                <strong>${escapeHtml(b.title)}</strong>
+                <span class="batch-time">${formatDateTime(b.created_at)}</span>
+                <span class="pill muted">成功 ${moved} · 跳过 ${skipped}${failed ? ` · 失败 ${failed}` : ""}</span>
+                <span class="pill ${st.cls}">${st.text}</span>
+                <span class="spacer"></span>
+                ${can ? `<button class="btn btn-sm" data-act="undo-batch">${iconSvg("undo", 13)} 撤销</button>` : ""}
+              </div>
+              <details class="batch-items"><summary>查看明细（${b.items.length} 项）</summary><ul>${items}</ul></details>
+            </article>`;
+          })
+          .join("")
+      : `<div class="empty"><div class="empty-title">还没有移动记录</div><div class="empty-sub">归档或把文件拖进盒子后，会出现在这里，可以整批撤销。</div></div>`;
+    content.innerHTML = `
+      <header class="topbar">
+        <div><h1>移动日志</h1><p class="sub">每次移动都记在这里。撤销就是把文件移回原位；原位置被占用时会跳过并说明。</p></div>
+        <div class="toolbar">
+          <button class="btn btn-primary" data-act="undo-last" ${anyUndo ? "" : "disabled"}>${iconSvg("undo", 14)} 撤销上一批</button>
+          <button class="btn" data-act="refresh-logs">${iconSvg("refresh", 14)} 刷新</button>
+        </div>
+      </header>
+      <div class="batch-list">${list}</div>`;
+  }
+
+  function undoResultDialog(res: UndoResult): void {
+    if (!res.skipped.length) {
+      toast(`已还原 ${res.restored} 个文件`);
+      return;
+    }
+    const details = res.skipped.map((s) => `${basename(s.path)}：${s.reason}`);
+    void modalAlert({
+      title: "撤销完成（部分跳过）",
+      message: `已还原 ${res.restored} 个文件，跳过 ${res.skipped.length} 个。跳过的文件留在原处，可以处理后重试。`,
+      details,
+    });
+  }
+
+  async function doUndo(batch: MoveBatch): Promise<void> {
+    const moved = batch.items.filter((i) => i.status === "moved" && !i.undone).length;
+    const ok = await modalConfirm({
+      title: "撤销这一批",
+      message: `把 ${moved} 个文件移回原位置：${batch.title}\n原位置有同名文件时会跳过。`,
+      confirmText: "撤销",
+    });
+    if (!ok) return;
+    try {
+      const res = await api.undoBatch(batch.id);
+      batches = await api.listBatches();
+      boxes = await api.listBoxes();
+      render();
+      undoResultDialog(res);
+    } catch (e) {
+      toast(String(e));
+    }
+  }
+
+  async function doUndoLast(): Promise<void> {
+    const b = batches.find((x) => x.items.some((i) => i.status === "moved" && !i.undone));
+    if (!b) {
+      toast("没有可以撤销的操作");
+      return;
+    }
+    const moved = b.items.filter((i) => i.status === "moved" && !i.undone).length;
+    const ok = await modalConfirm({
+      title: "撤销上一批",
+      message: `把「${b.title}」里 ${moved} 个文件移回原位置。\n原位置有同名文件时会跳过。`,
+      confirmText: "撤销",
+    });
+    if (!ok) return;
+    try {
+      const res = await api.undoLast();
+      batches = await api.listBatches();
+      boxes = await api.listBoxes();
+      render();
+      undoResultDialog(res);
+    } catch (e) {
+      toast(String(e));
+    }
+  }
+
+  // ---------- 事件 ----------
+
+  root.addEventListener("click", (e) => {
+    const t = e.target as HTMLElement;
+    const nav = t.closest(".nav-item") as HTMLElement | null;
+    if (nav?.dataset.tab) {
+      setTab(nav.dataset.tab as Tab);
+      return;
+    }
+    const actEl = t.closest("[data-act]") as HTMLElement | null;
+    const act = actEl?.dataset.act;
+    const card = t.closest(".box-item[data-id]") as HTMLElement | null;
+    const boxId = card?.dataset.id || "";
+    const batchEl = t.closest(".batch-item[data-id]") as HTMLElement | null;
+    const batchId = batchEl?.dataset.id || "";
+    if (!act) return;
+
+    if (act === "settings") {
+      void api.openSettings().catch((err) => toast(String(err)));
+      return;
+    }
+    if (act === "new-box") {
+      openBoxDialog();
+      return;
+    }
+    if (act === "show-all") {
+      void api.showAllBoxes().then(refreshBoxes).catch((err) => toast(String(err)));
+      return;
+    }
+    if (act === "hide-all") {
+      void api.hideAllBoxes().then(refreshBoxes).catch((err) => toast(String(err)));
+      return;
+    }
+    if (act === "show" && boxId) {
+      void api.setBoxVisible(boxId, true).then(refreshBoxes).catch((err) => toast(String(err)));
+      return;
+    }
+    if (act === "open-folder" && boxId) {
+      void api.openBoxFolder(boxId).catch((err) => toast(String(err)));
+      return;
+    }
+    if (act === "edit" && boxId) {
+      const b = boxes.find((x) => x.id === boxId);
+      if (b) openBoxDialog(b);
+      return;
+    }
+    if (act === "toggle-visible" && boxId) {
+      const b = boxes.find((x) => x.id === boxId);
+      if (b) void api.setBoxVisible(boxId, !b.visible).then(refreshBoxes).catch((err) => toast(String(err)));
+      return;
+    }
+    if (act === "delete-box" && boxId) {
+      void (async () => {
+        const ok = await modalConfirm({ title: "删除盒子", message: "只删除这个盒子，文件夹和里面的文件都保留。", confirmText: "删除盒子", danger: true });
+        if (!ok) return;
+        try {
+          await api.deleteBox(boxId);
+          await refreshBoxes();
+          toast("盒子已删除，文件保留");
+        } catch (err) {
+          toast(String(err));
+        }
+      })();
+      return;
+    }
+    if (act === "undo-batch" && batchId) {
+      const b = batches.find((x) => x.id === batchId);
+      if (b) void doUndo(b);
+      return;
+    }
+    if (act === "undo-last") {
+      void doUndoLast();
+      return;
+    }
+    if (act === "refresh-logs") {
+      void refreshBatches();
+      return;
+    }
+  });
+
+  root.addEventListener("change", (e) => {
+    const t = e.target as HTMLElement;
+    if (t.classList.contains("pv-check")) {
+      const tr = t.closest("tr[data-src]") as HTMLElement | null;
+      const src = tr?.dataset.src || "";
+      if ((t as HTMLInputElement).checked) selected.add(src);
+      else selected.delete(src);
+      renderPreviewArea();
+      return;
+    }
+    if (t.id === "pv-all") {
+      if ((t as HTMLInputElement).checked) preview?.items.forEach((it) => selected.add(it.src));
+      else selected.clear();
+      renderPreviewArea();
+      return;
+    }
+    if (t.id === "rule-by-ext" || t.id === "rule-by-time" || t.id === "rule-public") {
+      void saveRulesFromForm();
+    }
+  });
+
+  // 委托点击：保存规则 / 预览 / 执行（按钮在内容区里，统一走这里）
+  root.addEventListener("click", (e) => {
+    const t = e.target as HTMLElement;
+    const btn = t.closest("button") as HTMLElement | null;
+    if (!btn) return;
+    if (btn.id === "save-rules") {
+      void saveRulesFromForm(true).then((r) => {
+        if (r) render();
+      });
+    } else if (btn.id === "preview-btn") {
+      void doPreview();
+    } else if (btn.id === "execute-btn") {
+      void doExecute();
+    }
+  });
+
+  // ---------- 启动与事件 ----------
+
+  await onEvent("boxes-changed", () => void refreshBoxes());
+  await onEvent("logs-changed", () => void refreshBatches());
+  await onEvent("rules-changed", async () => {
+    try {
+      rules = await api.getRules();
+      if (tab === "archive") render();
+    } catch {
+      /* ignore */
+    }
+  });
+  await onEvent("settings-changed", (s: Settings) => {
+    settings = s;
+    applyAppTheme(s.theme);
+  });
+  await onEvent("data-changed", () => void refreshBatches());
+  await onEvent("switch-tab", (t: string) => {
+    if (["boxes", "archive", "logs"].includes(t)) setTab(t as Tab);
+  });
+
+  const boot = await api.bootstrap();
+  settings = boot.settings;
+  boxes = boot.boxes;
+  rules = boot.rules;
+  applyAppTheme(settings.theme);
+  batches = await api.listBatches();
+  const pending = await api.takeManagerTab();
+  if (pending && ["boxes", "archive", "logs"].includes(pending)) setTab(pending as Tab);
+  else setTab("boxes");
+  await windowReady(label);
+}
