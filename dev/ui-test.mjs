@@ -139,6 +139,26 @@ try {
   await boxPage.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).boxes.find((b) => b.id === "b-demo-1").color === "purple", KEY);
   check(true, "盒子右键菜单换颜色");
 
+  // 锁定位置：锁定后状态写入 boxes，解锁恢复
+  await boxPage.click("#box-card", { button: "right" });
+  await boxPage.waitForSelector(".box-menu:not(.hidden)");
+  await boxPage.locator("#menu-locked").check();
+  await boxPage.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).boxes.find((b) => b.id === "b-demo-1").locked === true, KEY);
+  check((await boxPage.locator(".box-card.locked").count()) === 1, "盒子可以锁定位置");
+  await boxPage.click("#box-card", { button: "right" });
+  await boxPage.waitForSelector(".box-menu:not(.hidden)");
+  await boxPage.locator("#menu-locked").uncheck();
+  await boxPage.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).boxes.find((b) => b.id === "b-demo-1").locked === false, KEY);
+  check(true, "盒子可以解锁位置");
+
+  // 双击盒子里的文件：调用打开方式，不报错
+  await boxPage.click("#box-name");
+  await boxPage.waitForFunction(() => document.getElementById("box-menu")?.classList.contains("hidden"));
+  await boxPage.locator('.file-item[data-file="周报.docx"]').dblclick();
+  await boxPage.waitForTimeout(120);
+  const dblToast = (await boxPage.locator("#app-toast").textContent().catch(() => "")) || "";
+  check(!dblToast.includes("不存在") && !dblToast.includes("失败"), "双击盒子里的文件调用打开方式");
+
   // 盒子截图（等提示条消失，画面干净）
   await boxPage.click("#box-card", { position: { x: 10, y: 10 } });
   await boxPage.waitForTimeout(2700);
@@ -150,7 +170,7 @@ try {
   await page.waitForSelector(".box-item");
   await page.click('.nav-item[data-tab="archive"]');
   await page.waitForSelector("#rule-table");
-  check((await page.locator("#rule-table tbody tr").count()) === 6, "归档规则有 6 个分类");
+  check((await page.locator("#rule-table tbody[data-cat]").count()) === 6, "归档规则有 6 个分类");
   await page.click("#preview-btn");
   await page.waitForSelector(".pv-table tbody tr");
   const rowCount = await page.locator(".pv-table tbody tr").count();
@@ -251,12 +271,84 @@ try {
   await page.waitForTimeout(2700);
   await page.screenshot({ path: join(ROOT, "docs", "screenshots", "01-manager.png") });
 
+  // 5.1 检查失效快捷方式：列出清单，移到 _失效快捷方式 文件夹，写移动日志
+  await page.click('[data-act="check-shortcuts"]');
+  await page.waitForSelector(".shortcut-modal");
+  check((await page.locator(".shortcut-modal .shortcut-list li").count()) === 2, "检查失效快捷方式列出 2 项");
+  const brokenText = await page.locator(".shortcut-modal").textContent();
+  check(brokenText.includes("旧版工具.lnk") && brokenText.includes("Program Files"), "失效快捷方式显示名称和目标");
+  await page.click('.shortcut-modal [data-v="move"]');
+  await page.waitForFunction((k) => {
+    const s = JSON.parse(localStorage.getItem(k));
+    return (s.folders["C:\\Users\\你\\Desktop\\_失效快捷方式"] || []).length === 2;
+  }, KEY);
+  const afterShortcuts = await page.evaluate((k) => {
+    const s = JSON.parse(localStorage.getItem(k));
+    return {
+      folder: (s.folders["C:\\Users\\你\\Desktop\\_失效快捷方式"] || []).map((f) => f.name),
+      broken: s.brokenShortcuts.length,
+      batch: s.batches[0],
+    };
+  }, KEY);
+  check(afterShortcuts.folder.includes("旧版工具.lnk") && afterShortcuts.folder.includes("已删除的项目.url"), "失效快捷方式移到 _失效快捷方式 文件夹");
+  check(afterShortcuts.broken === 0 && afterShortcuts.batch.kind === "shortcuts", "失效快捷方式写入移动日志");
+  await page.click('[data-act="check-shortcuts"]');
+  await page.waitForSelector(".modal-box");
+  check((await page.locator(".modal-box p").textContent()).includes("没有发现失效"), "再次检查提示没有失效快捷方式");
+  await page.click('.modal-box [data-v="1"]');
+
+  // 5.2 归档规则条件与额外来源目录
+  await page.click('.nav-item[data-tab="archive"]');
+  await page.waitForSelector("#rule-table");
+  await page.fill('tbody[data-cat="doc"] [data-cat-keywords]', "预算");
+  await page.click("#preview-btn");
+  await page.waitForSelector(".pv-table tbody tr");
+  const condPreview = await page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll(".pv-table tbody tr"));
+    const catOf = (name) => {
+      const tr = rows.find((r) => r.querySelector(".pv-name")?.textContent === name);
+      return tr ? tr.querySelectorAll("td")[2]?.textContent?.trim() || "" : "";
+    };
+    return { budget: catOf("预算表.xlsx"), minutes: catOf("会议纪要.docx") };
+  });
+  check(condPreview.budget === "文档" && condPreview.minutes === "其他", "分类关键词条件生效");
+  await page.fill('tbody[data-cat="doc"] [data-cat-keywords]', "");
+  await page.fill("#extra-dir-input", "C:\\Users\\你\\Downloads");
+  await page.click('[data-act="add-extra-dir"]');
+  await page.click("#preview-btn");
+  await page.waitForFunction(() => document.querySelectorAll(".pv-table tbody tr").length === 14);
+  const extraText = await page.locator(".pv-table").textContent();
+  check(extraText.includes("下载文档.pdf") && extraText.includes("Downloads"), "额外来源目录列入预览");
+  await page.click('[data-act="remove-extra-dir"]');
+  await page.click("#preview-btn");
+  await page.waitForFunction(() => document.querySelectorAll(".pv-table tbody tr").length === 12);
+  check(true, "移除额外目录后恢复 12 个文件");
+
   // 6. 设置窗口
   const settings = await ctx.newPage();
   attach(settings, "settings");
   await settings.goto(`${BASE}/?view=settings`);
   await settings.waitForSelector(".panel");
   check((await settings.locator("#hk-toggle").inputValue()) === "Ctrl+Alt+D", "默认热键 Ctrl+Alt+D");
+
+  // 重名处理与自动归档设置
+  check((await settings.locator("#conflict-seg .seg-btn.on").textContent()) === "保留两者", "默认重名处理是保留两者");
+  await settings.click('[data-conflict="skip"]');
+  await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.conflict_policy === "skip", KEY);
+  check(true, "重名处理可切换为跳过");
+  await settings.click('[data-conflict="rename"]');
+  await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.conflict_policy === "rename", KEY);
+  check(!(await settings.locator("#set-auto-archive").isChecked()), "自动归档默认关闭");
+  check((await settings.locator("#set-auto-archive-time").inputValue()) === "21:00", "自动归档默认时间 21:00");
+  await settings.locator("#set-auto-archive").check();
+  await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.auto_archive_enabled === true, KEY);
+  check(true, "自动归档开关保存");
+  await settings.fill("#set-auto-archive-time", "22:30");
+  await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.auto_archive_time === "22:30", KEY);
+  check(true, "自动归档时间保存");
+  await settings.locator("#set-auto-archive").uncheck();
+  await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.auto_archive_enabled === false, KEY);
+  check(true, "自动归档可以关闭");
   await settings.click('.nav-item[data-tab="appearance"]');
   await settings.waitForSelector("#theme-seg");
   await settings.click('[data-theme="dark"]');

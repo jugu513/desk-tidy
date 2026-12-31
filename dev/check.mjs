@@ -75,6 +75,12 @@ const readmeEn = read("README.en.md");
 for (const h of ["## Download", "## Features", "## How", "## Data", "## Tip jar", "## License"]) {
   check(readmeEn.includes(h), `README.en 有 ${h}`);
 }
+check(
+  readme.includes("自动归档") && readme.includes("失效快捷方式") && readme.includes("重名"),
+  "README 写清自动归档、失效快捷方式和重名处理",
+);
+check(/auto archive/i.test(readmeEn) && /broken shortcut/i.test(readmeEn) && /name clash/i.test(readmeEn), "README.en 写清新功能");
+check(read("src/mock.ts").includes('case "find_broken_shortcuts"'), "mock 提供失效快捷方式示例");
 
 // 下载地址与包名
 const zipName = `DeskTidy_${conf.version}_win64_portable.zip`;

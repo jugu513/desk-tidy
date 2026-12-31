@@ -1,4 +1,4 @@
-use crate::archive::{normalize_rules, plan_archive};
+use crate::archive::{normalize_rules, parse_hhmm, plan_archive};
 use crate::models::*;
 use crate::mover::{
     fmt_time, is_system_file, move_file, now_str, perform_moves, sanitize_folder_name, undo_batch_items, unique_path,
@@ -235,6 +235,7 @@ impl Store {
             opacity: meta.opacity,
             pinned: meta.pinned,
             visible: meta.visible,
+            locked: meta.locked,
             window: meta.window.clone(),
             created_at: meta.created_at.clone(),
             exists,
@@ -309,6 +310,9 @@ impl Store {
             meta.folder = folder_str;
             meta.opacity = opacity;
             meta.pinned = pinned;
+            if let Some(locked) = input.locked {
+                meta.locked = locked;
+            }
             let cloned = meta.clone();
             self.save_boxes_file()?;
             Ok(self.box_dto(&cloned))
@@ -321,6 +325,7 @@ impl Store {
                 opacity,
                 pinned,
                 visible: true,
+                locked: input.locked.unwrap_or(false),
                 window: None,
                 created_at: now_str(),
             };
@@ -387,14 +392,16 @@ impl Store {
     pub fn preview_archive(&self) -> ArchivePreview {
         let desktop = paths::desktop_dir();
         let public = paths::public_desktop_dir();
+        let policy = self.settings.conflict_policy.as_str();
         match desktop {
-            Some(d) => plan_archive(&self.rules, &d, public.as_deref(), Local::now()),
+            Some(d) => plan_archive(&self.rules, &d, public.as_deref(), policy, Local::now()),
             None => ArchivePreview {
                 items: Vec::new(),
                 skipped: Vec::new(),
                 target_root: String::new(),
                 desktop_dir: String::new(),
                 public_dir: public.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+                conflict_policy: crate::mover::normalize_policy(policy).to_string(),
             },
         }
     }
@@ -416,6 +423,17 @@ impl Store {
     }
 
     pub fn execute_archive(&mut self, items: Vec<ArchiveItem>) -> Result<MoveBatch, String> {
+        let n = items.len();
+        self.execute_archive_with_title(items, &format!("一键归档（{n} 个文件）"))
+    }
+
+    /// 自动归档：规则相同，批次标题不同
+    pub fn execute_archive_auto(&mut self, items: Vec<ArchiveItem>) -> Result<MoveBatch, String> {
+        let n = items.len();
+        self.execute_archive_with_title(items, &format!("自动归档（{n} 个文件）"))
+    }
+
+    fn execute_archive_with_title(&mut self, items: Vec<ArchiveItem>, title: &str) -> Result<MoveBatch, String> {
         if items.is_empty() {
             return Err("没有要移动的文件".into());
         }
@@ -431,10 +449,15 @@ impl Store {
             }
             pairs.push((src.to_string_lossy().to_string(), dst.to_string_lossy().to_string()));
         }
-        let title = format!("一键归档（{} 个文件）", pairs.len());
-        let batch = perform_moves("archive", &title, &pairs, Local::now());
+        let policy = self.settings.conflict_policy.clone();
+        let batch = perform_moves("archive", title, &pairs, &policy, Local::now());
         self.push_batch(batch.clone())?;
         Ok(batch)
+    }
+
+    pub fn mark_auto_archive(&mut self, ts: &str) -> Result<(), String> {
+        self.settings.last_auto_archive = Some(ts.to_string());
+        self.save_settings_file()
     }
 
     pub fn drop_to_box(&mut self, box_id: &str, paths: &[String]) -> Result<MoveBatch, String> {
@@ -484,7 +507,71 @@ impl Store {
             }
             pairs.push((p.to_string(), dst.to_string_lossy().to_string()));
         }
-        let mut batch = perform_moves("drop", &format!("拖入「{}」", name), &pairs, Local::now());
+        let policy = self.settings.conflict_policy.clone();
+        let mut batch = perform_moves("drop", &format!("拖入「{}」", name), &pairs, &policy, Local::now());
+        if !skipped.is_empty() {
+            skipped.extend(batch.items);
+            batch.items = skipped;
+        }
+        self.push_batch(batch.clone())?;
+        Ok(batch)
+    }
+
+    /// 把失效快捷方式移到 桌面\_失效快捷方式。只移动桌面和公共桌面上的 .lnk / .url，不删除。
+    pub fn move_broken_shortcuts(&mut self, items: &[BrokenShortcut]) -> Result<MoveBatch, String> {
+        if items.is_empty() {
+            return Err("没有要移动的快捷方式".into());
+        }
+        let desktop = paths::desktop_dir().ok_or_else(|| "找不到桌面路径".to_string())?;
+        let public = paths::public_desktop_dir();
+        let dest_dir = desktop.join("_失效快捷方式");
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        let mut skipped: Vec<MoveRecord> = Vec::new();
+        for it in items {
+            let src = PathBuf::from(it.path.trim());
+            let name = src.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            let dst = dest_dir.join(&name);
+            let skip = |reason: &str| MoveRecord {
+                src: it.path.clone(),
+                dst: dst.to_string_lossy().to_string(),
+                status: "skipped".into(),
+                message: reason.into(),
+                undone: false,
+                undo_message: String::new(),
+            };
+            let ext_ok = matches!(
+                src.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref(),
+                Some("lnk") | Some("url")
+            );
+            let in_desktop = src
+                .parent()
+                .map(|p| same_dir(p, &desktop) || public.as_deref().map(|pd| same_dir(p, pd)).unwrap_or(false))
+                .unwrap_or(false);
+            if !ext_ok || !in_desktop {
+                skipped.push(skip("只能移动桌面上的快捷方式"));
+                continue;
+            }
+            if name.is_empty() || !src.is_file() {
+                skipped.push(skip("文件不存在"));
+                continue;
+            }
+            if src.parent().map(|p| same_dir(p, &dest_dir)).unwrap_or(false) {
+                skipped.push(skip("已经在 _失效快捷方式 里"));
+                continue;
+            }
+            pairs.push((src.to_string_lossy().to_string(), dst.to_string_lossy().to_string()));
+        }
+        if !pairs.is_empty() {
+            fs::create_dir_all(&dest_dir).map_err(|e| format!("创建文件夹失败: {e}"))?;
+        }
+        let policy = self.settings.conflict_policy.clone();
+        let mut batch = perform_moves(
+            "shortcuts",
+            &format!("失效快捷方式（{} 个）", pairs.len()),
+            &pairs,
+            &policy,
+            Local::now(),
+        );
         if !skipped.is_empty() {
             skipped.extend(batch.items);
             batch.items = skipped;
@@ -525,6 +612,7 @@ impl Store {
 
     pub fn update_settings(&mut self, mut s: Settings) -> Result<Settings, String> {
         s.last_backup = self.settings.last_backup.clone();
+        s.last_auto_archive = self.settings.last_auto_archive.clone();
         s.data_dir = self.settings.data_dir.clone();
         s.theme = match s.theme.as_str() {
             "light" | "dark" | "system" => s.theme,
@@ -537,6 +625,15 @@ impl Store {
         s.hotkey_toggle_all = s.hotkey_toggle_all.trim().to_string();
         if s.hotkey_toggle_all.is_empty() {
             return Err("热键不能为空".into());
+        }
+        s.conflict_policy = match s.conflict_policy.as_str() {
+            "skip" => "skip".into(),
+            "overwrite" => "overwrite".into(),
+            _ => "rename".into(),
+        };
+        s.auto_archive_time = s.auto_archive_time.trim().to_string();
+        if parse_hhmm(&s.auto_archive_time).is_none() {
+            return Err("自动归档时间请填 HH:MM，例如 21:00".into());
         }
         self.settings = s;
         self.save_settings_file()?;
@@ -817,6 +914,7 @@ mod tests {
                 folder: Some(folder.to_string_lossy().to_string()),
                 opacity: None,
                 pinned: None,
+                locked: None,
             })
             .unwrap()
     }
@@ -848,13 +946,30 @@ mod tests {
                 folder: Some(folder2.to_string_lossy().to_string()),
                 opacity: Some(0.8),
                 pinned: Some(false),
+                locked: Some(true),
             })
             .unwrap();
         assert_eq!(updated.name, "重要");
         assert_eq!(updated.color, "pink");
         assert_eq!(updated.opacity, 0.8);
         assert!(!updated.pinned);
+        assert!(updated.locked);
         assert!(folder2.is_dir());
+        // 不传 locked 时保持原来的锁定状态，并写进 boxes.json
+        let kept = store
+            .save_box(BoxInput {
+                id: Some(b.id.clone()),
+                name: "重要".into(),
+                color: None,
+                folder: Some(folder2.to_string_lossy().to_string()),
+                opacity: None,
+                pinned: None,
+                locked: None,
+            })
+            .unwrap();
+        assert!(kept.locked);
+        let reloaded = Store::load_at(store.root_dir.clone(), Some(store.data_dir.clone()));
+        assert!(reloaded.get_box(&b.id).unwrap().locked);
         assert_eq!(store.list_boxes().len(), 1);
 
         store
@@ -895,6 +1010,7 @@ mod tests {
                 folder: Some("/tmp/x".into()),
                 opacity: None,
                 pinned: None,
+                locked: None,
             })
             .is_err());
         let err = store.save_box(BoxInput {
@@ -904,6 +1020,7 @@ mod tests {
             folder: Some("relative/folder".into()),
             opacity: None,
             pinned: None,
+            locked: None,
         });
         assert!(err.is_err());
     }
@@ -980,7 +1097,7 @@ mod tests {
         rules.include_public = true;
         store.save_rules(rules).unwrap();
 
-        let preview = plan_archive(&store.rules, &desktop, Some(&public), Local::now());
+        let preview = plan_archive(&store.rules, &desktop, Some(&public), "rename", Local::now());
         assert_eq!(preview.items.len(), 8);
         let batch = store.execute_archive(preview.items.clone()).unwrap();
         assert_eq!(batch.moved_count(), 8);
@@ -1095,8 +1212,192 @@ mod tests {
             age_days: 0,
             renamed: false,
             from_public: false,
+            source_dir: String::new(),
+            overwrite: false,
+            conflict_skip: false,
         }];
         assert!(store.execute_archive(bad).is_err());
+    }
+
+    #[test]
+    fn drop_and_archive_follow_conflict_policy() {
+        let (dir, mut store) = new_store();
+        let desktop = dir.path().join("Desktop");
+        let box_folder = desktop.join("工作");
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(&box_folder).unwrap();
+        fs::write(box_folder.join("a.txt"), b"old").unwrap();
+        fs::write(desktop.join("a.txt"), b"new").unwrap();
+        let b = make_box(&mut store, "工作", &box_folder);
+
+        // skip：目标已存在时跳过，两边文件都不动
+        store
+            .update_settings(Settings {
+                conflict_policy: "skip".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let batch = store
+            .drop_to_box(&b.id, &[desktop.join("a.txt").to_string_lossy().to_string()])
+            .unwrap();
+        assert_eq!(batch.moved_count(), 0);
+        assert!(batch.items.iter().any(|i| i.status == "skipped" && i.message.contains("目标已存在")));
+        assert_eq!(fs::read(box_folder.join("a.txt")).unwrap(), b"old");
+        assert_eq!(fs::read(desktop.join("a.txt")).unwrap(), b"new");
+
+        // overwrite：覆盖目标，源文件移走
+        store
+            .update_settings(Settings {
+                conflict_policy: "overwrite".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let batch = store
+            .drop_to_box(&b.id, &[desktop.join("a.txt").to_string_lossy().to_string()])
+            .unwrap();
+        assert_eq!(batch.moved_count(), 1);
+        assert_eq!(batch.items[0].message, "已覆盖目标位置同名文件");
+        assert_eq!(fs::read(box_folder.join("a.txt")).unwrap(), b"new");
+        assert!(!desktop.join("a.txt").exists());
+
+        // 归档也遵循：skip 跳过、overwrite 覆盖
+        let public = dir.path().join("PublicDesktop");
+        fs::create_dir_all(&public).unwrap();
+        fs::write(desktop.join("报告.docx"), b"desk-new").unwrap();
+        fs::create_dir_all(desktop.join("整理").join("文档")).unwrap();
+        fs::write(desktop.join("整理").join("文档").join("报告.docx"), b"target-old").unwrap();
+        let mut rules = store.rules();
+        rules.by_time = false;
+        rules.include_public = false;
+        store.save_rules(rules).unwrap();
+
+        store
+            .update_settings(Settings {
+                conflict_policy: "skip".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let preview = plan_archive(&store.rules, &desktop, Some(&public), &store.settings.conflict_policy, Local::now());
+        let item = preview.items.iter().find(|i| i.name == "报告.docx").unwrap();
+        assert!(item.conflict_skip);
+        let batch = store.execute_archive(vec![item.clone()]).unwrap();
+        assert_eq!(batch.moved_count(), 0);
+        assert_eq!(
+            fs::read(desktop.join("整理").join("文档").join("报告.docx")).unwrap(),
+            b"target-old"
+        );
+        assert!(desktop.join("报告.docx").is_file());
+
+        store
+            .update_settings(Settings {
+                conflict_policy: "overwrite".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let preview = plan_archive(&store.rules, &desktop, Some(&public), &store.settings.conflict_policy, Local::now());
+        let item = preview.items.iter().find(|i| i.name == "报告.docx").unwrap();
+        assert!(item.overwrite);
+        let batch = store.execute_archive(vec![item.clone()]).unwrap();
+        assert_eq!(batch.moved_count(), 1);
+        assert_eq!(
+            fs::read(desktop.join("整理").join("文档").join("报告.docx")).unwrap(),
+            b"desk-new"
+        );
+        assert!(!desktop.join("报告.docx").exists());
+    }
+
+    #[test]
+    fn move_broken_shortcuts_only_moves_and_is_undoable() {
+        let (dir, mut store) = new_store();
+        let desktop = dir.path().join("Desktop");
+        let public = dir.path().join("PublicDesktop");
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(&public).unwrap();
+        let lnk = desktop.join("旧版工具.lnk");
+        fs::write(&lnk, b"lnk").unwrap();
+        let url = public.join("旧网页.url");
+        fs::write(&url, b"[InternetShortcut]\nURL=file:///C:/not/exist.html\n").unwrap();
+        let normal = desktop.join("正常.txt");
+        fs::write(&normal, b"keep").unwrap();
+
+        // 桌面路径在测试里用环境变量指到临时目录
+        std::env::set_var("DESKTIDY_DESKTOP_DIR", &desktop);
+        std::env::set_var("DESKTIDY_PUBLIC_DESKTOP_DIR", &public);
+        let items = vec![
+            BrokenShortcut {
+                name: "旧版工具.lnk".into(),
+                path: lnk.to_string_lossy().to_string(),
+                target: "C:\\Program Files\\旧版工具\\tool.exe".into(),
+            },
+            BrokenShortcut {
+                name: "旧网页.url".into(),
+                path: url.to_string_lossy().to_string(),
+                target: "C:\\not\\exist.html".into(),
+            },
+            // 非快捷方式不移动
+            BrokenShortcut {
+                name: "正常.txt".into(),
+                path: normal.to_string_lossy().to_string(),
+                target: "x".into(),
+            },
+        ];
+        let batch = store.move_broken_shortcuts(&items).unwrap();
+        assert_eq!(batch.kind, "shortcuts");
+        assert_eq!(batch.moved_count(), 2);
+        let dest = desktop.join("_失效快捷方式");
+        assert!(dest.join("旧版工具.lnk").is_file());
+        assert!(dest.join("旧网页.url").is_file());
+        assert!(!lnk.exists());
+        assert!(!url.exists());
+        assert!(normal.is_file());
+        assert!(batch.items.iter().any(|i| i.status == "skipped"));
+
+        // 撤销：移回原位置
+        let res = store.undo_batch(&batch.id).unwrap();
+        assert_eq!(res.restored, 2);
+        assert!(lnk.is_file());
+        assert!(url.is_file());
+        assert!(!dest.join("旧版工具.lnk").exists());
+
+        std::env::remove_var("DESKTIDY_DESKTOP_DIR");
+        std::env::remove_var("DESKTIDY_PUBLIC_DESKTOP_DIR");
+    }
+
+    #[test]
+    fn auto_archive_settings_and_mark() {
+        let (_dir, mut store) = new_store();
+        // 默认关闭、时间 21:00、策略 rename
+        assert!(!store.settings.auto_archive_enabled);
+        assert_eq!(store.settings.auto_archive_time, "21:00");
+        assert_eq!(store.settings.conflict_policy, "rename");
+        // 时间格式不对报错
+        assert!(store
+            .update_settings(Settings {
+                auto_archive_time: "25:00".into(),
+                ..Default::default()
+            })
+            .is_err());
+        let saved = store
+            .update_settings(Settings {
+                auto_archive_enabled: true,
+                auto_archive_time: "22:30".into(),
+                conflict_policy: "skip".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(saved.auto_archive_enabled);
+        assert_eq!(saved.auto_archive_time, "22:30");
+        assert_eq!(saved.conflict_policy, "skip");
+        // 标记执行时间后，保存设置不会把它冲掉
+        store.mark_auto_archive("2027-01-01T22:30:00+08:00").unwrap();
+        let saved2 = store
+            .update_settings(Settings {
+                auto_archive_enabled: true,
+                auto_archive_time: "22:30".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(saved2.last_auto_archive.as_deref(), Some("2027-01-01T22:30:00+08:00"));
     }
 
     #[test]

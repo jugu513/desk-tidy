@@ -4,6 +4,7 @@ mod install;
 mod models;
 mod mover;
 mod paths;
+mod shortcuts;
 mod state;
 mod store;
 mod tray;
@@ -92,7 +93,10 @@ pub fn run() {
             commands::toggle_all_boxes,
             commands::set_box_window_state,
             commands::open_box_folder,
+            commands::open_box_file,
             commands::drop_files_to_box,
+            commands::find_broken_shortcuts,
+            commands::move_broken_shortcuts,
             commands::get_rules,
             commands::save_rules,
             commands::preview_archive,
@@ -163,6 +167,15 @@ pub fn run() {
                         use tauri::Emitter;
                         let _ = backup_handle.emit("data-changed", ());
                     }
+                }
+            });
+
+            // 自动归档：每 30 秒检查一次是否到点，默认关闭
+            let auto_handle = handle.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                if let Err(e) = commands::auto_archive_tick(&auto_handle) {
+                    install::log_startup(&format!("自动归档失败: {e}"));
                 }
             });
 

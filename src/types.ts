@@ -23,6 +23,7 @@ export interface BoxDto {
   opacity: number;
   pinned: boolean;
   visible: boolean;
+  locked: boolean;
   window: WindowState | null;
   created_at: string;
   exists: boolean;
@@ -38,7 +39,10 @@ export interface BoxInput {
   folder?: string | null;
   opacity?: number | null;
   pinned?: boolean | null;
+  locked?: boolean | null;
 }
+
+export type ConflictPolicy = "rename" | "skip" | "overwrite";
 
 export interface Settings {
   version: number;
@@ -53,6 +57,10 @@ export interface Settings {
   data_dir: string;
   backup_keep: number;
   last_backup: string | null;
+  conflict_policy: ConflictPolicy;
+  auto_archive_enabled: boolean;
+  auto_archive_time: string;
+  last_auto_archive: string | null;
 }
 
 export interface CategoryRule {
@@ -61,6 +69,11 @@ export interface CategoryRule {
   folder: string;
   exts: string[];
   enabled: boolean;
+  keywords: string[];
+  regex: string;
+  min_size_mb: number | null;
+  max_size_mb: number | null;
+  older_than_days: number | null;
 }
 
 export interface ArchiveRules {
@@ -71,6 +84,7 @@ export interface ArchiveRules {
   older_folder: string;
   target_root: string;
   include_public: boolean;
+  extra_dirs: string[];
   categories: CategoryRule[];
 }
 
@@ -84,6 +98,9 @@ export interface ArchiveItem {
   age_days: number;
   renamed: boolean;
   from_public: boolean;
+  source_dir: string;
+  overwrite: boolean;
+  conflict_skip: boolean;
 }
 
 export interface SkippedItem {
@@ -98,6 +115,7 @@ export interface ArchivePreview {
   target_root: string;
   desktop_dir: string;
   public_dir: string;
+  conflict_policy: ConflictPolicy;
 }
 
 export interface MoveRecord {
@@ -111,11 +129,17 @@ export interface MoveRecord {
 
 export interface MoveBatch {
   id: string;
-  kind: "archive" | "drop";
+  kind: "archive" | "drop" | "shortcuts";
   title: string;
   created_at: string;
   items: MoveRecord[];
   undone_at: string | null;
+}
+
+export interface BrokenShortcut {
+  name: string;
+  path: string;
+  target: string;
 }
 
 export interface UndoSkip {

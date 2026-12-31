@@ -21,7 +21,7 @@ pub fn split_name(name: &str) -> (&str, &str) {
     }
 }
 
-fn path_key(p: &Path) -> String {
+pub fn path_key(p: &Path) -> String {
     p.to_string_lossy().to_lowercase()
 }
 
@@ -135,8 +135,25 @@ pub fn new_batch_id(now: DateTime<Local>) -> String {
     format!("b-{}-{:04x}", now.format("%Y%m%d-%H%M%S"), rand::thread_rng().gen_range(0..0xffffu32))
 }
 
+/// 重名策略：rename（保留两者）/ skip（跳过）/ overwrite（覆盖目标）
+pub fn normalize_policy(policy: &str) -> &str {
+    match policy {
+        "skip" => "skip",
+        "overwrite" => "overwrite",
+        _ => "rename",
+    }
+}
+
 /// 按 (源, 目标) 列表执行移动，返回这一批的记录。失败或跳过的也记下来。
-pub fn perform_moves(kind: &str, title: &str, pairs: &[(String, String)], now: DateTime<Local>) -> MoveBatch {
+/// conflict_policy 决定目标已存在时怎么处理。
+pub fn perform_moves(
+    kind: &str,
+    title: &str,
+    pairs: &[(String, String)],
+    conflict_policy: &str,
+    now: DateTime<Local>,
+) -> MoveBatch {
+    let policy = normalize_policy(conflict_policy);
     let mut items: Vec<MoveRecord> = Vec::new();
     for (src_s, dst_s) in pairs {
         let src = PathBuf::from(src_s);
@@ -162,13 +179,26 @@ pub fn perform_moves(kind: &str, title: &str, pairs: &[(String, String)], now: D
             continue;
         }
         let parent = dst.parent().unwrap_or_else(|| Path::new("."));
-        let actual_dst = unique_path(parent, fname);
+        let (actual_dst, overwritten) = match policy {
+            "skip" => {
+                if dst.exists() {
+                    items.push(record("skipped", "目标已存在，按策略跳过", &dst));
+                    continue;
+                }
+                (dst.clone(), false)
+            }
+            "overwrite" => {
+                let existed = dst.exists();
+                (dst.clone(), existed)
+            }
+            _ => (unique_path(parent, fname), false),
+        };
         if actual_dst == src {
             items.push(record("skipped", "源和目标是同一个文件", &actual_dst));
             continue;
         }
         match move_file(&src, &actual_dst) {
-            Ok(()) => items.push(record("moved", "", &actual_dst)),
+            Ok(()) => items.push(record("moved", if overwritten { "已覆盖目标位置同名文件" } else { "" }, &actual_dst)),
             Err(e) => items.push(record("failed", &e, &actual_dst)),
         }
     }
@@ -263,6 +293,47 @@ mod tests {
         assert!(!r1);
         assert_eq!(b.file_name().unwrap().to_str().unwrap(), "a (1).txt");
         assert!(r2);
+    }
+
+    #[test]
+    fn perform_moves_conflict_policies() {
+        let dir = tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        let dst_dir = dir.path().join("dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        fs::write(dst_dir.join("a.txt"), b"old").unwrap();
+        let now = Local::now();
+
+        // skip：目标已存在就不动
+        fs::write(src_dir.join("a.txt"), b"new-skip").unwrap();
+        let pairs = vec![(
+            src_dir.join("a.txt").to_string_lossy().to_string(),
+            dst_dir.join("a.txt").to_string_lossy().to_string(),
+        )];
+        let batch = perform_moves("drop", "t", &pairs, "skip", now);
+        assert_eq!(batch.moved_count(), 0);
+        assert_eq!(batch.items[0].status, "skipped");
+        assert!(batch.items[0].message.contains("目标已存在"));
+        assert_eq!(fs::read(dst_dir.join("a.txt")).unwrap(), b"old");
+        assert!(src_dir.join("a.txt").is_file());
+
+        // overwrite：覆盖目标，记录里写明
+        let batch = perform_moves("drop", "t", &pairs, "overwrite", now);
+        assert_eq!(batch.moved_count(), 1);
+        assert_eq!(batch.items[0].message, "已覆盖目标位置同名文件");
+        assert_eq!(fs::read(dst_dir.join("a.txt")).unwrap(), b"new-skip");
+        assert!(!src_dir.join("a.txt").exists());
+
+        // rename：保留两者，自动加编号
+        fs::write(src_dir.join("a.txt"), b"new-rename").unwrap();
+        let batch = perform_moves("drop", "t", &pairs, "rename", now);
+        assert_eq!(batch.moved_count(), 1);
+        assert_eq!(fs::read(dst_dir.join("a.txt")).unwrap(), b"new-skip");
+        assert_eq!(fs::read(dst_dir.join("a (1).txt")).unwrap(), b"new-rename");
+        assert!(batch.items[0].dst.ends_with("a (1).txt"));
+        // 未知策略按 rename 处理
+        assert_eq!(normalize_policy("whatever"), "rename");
     }
 
     #[test]

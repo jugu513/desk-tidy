@@ -70,6 +70,7 @@ export async function mountBox(root: HTMLElement, id: string, label: string): Pr
       <div class="menu-sep"></div>
       <div class="menu-row"><span>透明度</span><input type="range" id="menu-opacity" min="0.35" max="1" step="0.01" value="${box.opacity}" /></div>
       <div class="menu-row"><label class="menu-check"><input type="checkbox" id="menu-pinned" ${box.pinned ? "checked" : ""} /> 置顶显示</label></div>
+      <div class="menu-row"><label class="menu-check"><input type="checkbox" id="menu-locked" ${box.locked ? "checked" : ""} /> 锁定位置</label></div>
       <div class="menu-sep"></div>
       <div class="menu-grid">
         <button class="menu-item" data-act="rename">重命名</button>
@@ -93,7 +94,7 @@ export async function mountBox(root: HTMLElement, id: string, label: string): Pr
     const grid = settings?.box_view === "grid";
     const items = box.files
       .map(
-        (f) => `<div class="file-item ${f.is_dir ? "is-dir" : ""}" title="${escapeHtml(f.name)} · ${f.is_dir ? "文件夹" : formatBytes(f.size)}">
+        (f) => `<div class="file-item ${f.is_dir ? "is-dir" : ""}" data-file="${escapeHtml(f.name)}" data-dir="${f.is_dir ? "1" : "0"}" title="${escapeHtml(f.name)} · ${f.is_dir ? "文件夹" : formatBytes(f.size)} · 双击打开">
           <span class="file-ic">${iconSvg(f.is_dir ? "folder" : "file", grid ? 20 : 14)}</span>
           <span class="file-name">${escapeHtml(f.name)}</span>
           ${grid ? "" : `<span class="file-meta">${formatRelative(f.modified)}</span>`}
@@ -119,6 +120,8 @@ export async function mountBox(root: HTMLElement, id: string, label: string): Pr
     const folderEl = $("#box-folder", root);
     folderEl.textContent = box.folder;
     folderEl.title = box.folder;
+    card.classList.toggle("locked", Boolean(box.locked));
+    $("#box-bar", root).title = box.locked ? "已锁定位置，右键菜单可解锁" : "";
     $("#box-files", root).innerHTML = filesHtml();
     menu.classList.toggle("hidden", !menuOpen);
     if (menuOpen) menu.innerHTML = menuHtml();
@@ -143,6 +146,7 @@ export async function mountBox(root: HTMLElement, id: string, label: string): Pr
         folder: box.folder,
         opacity: box.opacity,
         pinned: box.pinned,
+        locked: box.locked,
         ...patch,
       });
       render();
@@ -215,11 +219,26 @@ export async function mountBox(root: HTMLElement, id: string, label: string): Pr
     }
   }
 
-  // 拖拽移动窗口
+  // 拖拽移动窗口（锁定位置后不能拖动，拖入文件不受影响）
   $("#box-bar", root).addEventListener("mousedown", (e) => {
     const t = e.target as HTMLElement;
     if (t.closest("button") || e.button !== 0) return;
+    if (!box || box.locked) return;
     void startDragging();
+  });
+
+  // 双击打开文件；双击文件夹打开盒子文件夹
+  root.addEventListener("dblclick", (e) => {
+    const t = e.target as HTMLElement;
+    const item = t.closest(".file-item") as HTMLElement | null;
+    if (!item || !box) return;
+    const name = item.dataset.file || "";
+    if (!name) return;
+    if (item.dataset.dir === "1") {
+      void api.openBoxFolder(id).catch((err) => toast(String(err)));
+    } else {
+      void api.openBoxFile(box.id, name).catch((err) => toast(String(err)));
+    }
   });
 
   // 缩放
@@ -304,6 +323,7 @@ export async function mountBox(root: HTMLElement, id: string, label: string): Pr
     const t = e.target as HTMLElement;
     if (t.id === "menu-opacity") saveOpacity();
     if (t.id === "menu-pinned" && box) void updateBox({ pinned: (t as HTMLInputElement).checked });
+    if (t.id === "menu-locked" && box) void updateBox({ locked: (t as HTMLInputElement).checked });
   });
 
   // 拖入文件：Windows 上用 Tauri 的 drag-drop 事件拿路径

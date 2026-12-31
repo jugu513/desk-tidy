@@ -69,13 +69,36 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
 
   function renderGeneral(): void {
     const s = settings!;
+    const policyHint =
+      s.conflict_policy === "overwrite"
+        ? "覆盖会替换目标位置的同名文件，撤销也不能恢复被覆盖的文件。"
+        : s.conflict_policy === "skip"
+          ? "目标位置已有同名文件时，这个文件不动。"
+          : "自动加 (1)(2)，两个文件都保留。";
     content.innerHTML = `
-      <header class="topbar"><div><h1>通用</h1><p class="sub">启动、拖入确认和快捷键</p></div></header>
+      <header class="topbar"><div><h1>通用</h1><p class="sub">启动、拖入确认、归档和快捷键</p></div></header>
       <div class="panel">
         <label class="switch-row"><div><b>开机自启</b><span>在「启动」文件夹放快捷方式，不写注册表</span></div>
           <input type="checkbox" id="set-autostart" ${s.autostart ? "checked" : ""} /></label>
         <label class="switch-row"><div><b>拖入前确认</b><span>把文件拖到盒子上时，先确认再移动</span></div>
           <input type="checkbox" id="set-confirm-drop" ${s.confirm_drop ? "checked" : ""} /></label>
+      </div>
+      <div class="panel">
+        <h3>归档</h3>
+        <div class="switch-row"><div><b>目标重名时怎么处理</b><span>归档和把文件拖进盒子都按这个来</span></div>
+          <div class="seg" id="conflict-seg">
+            <button class="seg-btn ${s.conflict_policy === "rename" ? "on" : ""}" data-conflict="rename">保留两者</button>
+            <button class="seg-btn ${s.conflict_policy === "skip" ? "on" : ""}" data-conflict="skip">跳过</button>
+            <button class="seg-btn ${s.conflict_policy === "overwrite" ? "on" : ""}" data-conflict="overwrite">覆盖目标</button>
+          </div>
+        </div>
+        <p class="panel-sub">${policyHint}</p>
+        <label class="switch-row"><div><b>每天自动归档</b><span>默认关闭。到点后按当前归档规则整理，写入移动日志，可撤销</span></div>
+          <input type="checkbox" id="set-auto-archive" ${s.auto_archive_enabled ? "checked" : ""} /></label>
+        <div class="form-grid">
+          <label>自动归档时间（HH:MM）<input type="time" id="set-auto-archive-time" value="${escapeHtml(s.auto_archive_time)}" /></label>
+        </div>
+        <p class="panel-sub">默认关闭。开启后程序在后台每 30 秒检查一次，到点且当天还没执行过就自动归档一次；结果写进移动日志和启动日志。</p>
       </div>
       <div class="panel">
         <h3>全局热键</h3>
@@ -286,6 +309,11 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       void save({ box_view: viewBtn.dataset.boxView as Settings["box_view"] });
       return;
     }
+    const conflictBtn = t.closest("button[data-conflict]") as HTMLElement | null;
+    if (conflictBtn?.dataset.conflict) {
+      void save({ conflict_policy: conflictBtn.dataset.conflict as Settings["conflict_policy"] }, "已保存");
+      return;
+    }
     const colorBtn = t.closest("button.swatch[data-color]") as HTMLElement | null;
     if (colorBtn?.dataset.color) {
       void save({ default_color: colorBtn.dataset.color });
@@ -422,6 +450,15 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     if (t.id === "set-autostart") void save({ autostart: (t as HTMLInputElement).checked }, "已保存");
     if (t.id === "set-confirm-drop") void save({ confirm_drop: (t as HTMLInputElement).checked }, "已保存");
     if (t.id === "set-pinned") void save({ default_pinned: (t as HTMLInputElement).checked });
+    if (t.id === "set-auto-archive") void save({ auto_archive_enabled: (t as HTMLInputElement).checked }, "已保存");
+    if (t.id === "set-auto-archive-time") {
+      const v = (t as HTMLInputElement).value.trim();
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) {
+        toast("时间格式是 HH:MM，例如 21:00");
+        return;
+      }
+      void save({ auto_archive_time: v }, "已保存");
+    }
   });
 
   root.addEventListener("input", (e) => {

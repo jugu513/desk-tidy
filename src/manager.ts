@@ -2,7 +2,7 @@ import { api, onEvent } from "./api";
 import { APP_NAME, APP_VERSION } from "./config";
 import { isTauri } from "./env";
 import { applyAppTheme, BOX_COLORS } from "./theme";
-import type { ArchiveItem, ArchivePreview, ArchiveRules, BoxDto, MoveBatch, Settings, UndoResult } from "./types";
+import type { ArchiveItem, ArchivePreview, ArchiveRules, BoxDto, BrokenShortcut, MoveBatch, Settings, UndoResult } from "./types";
 import { $, basename, escapeHtml, formatDateTime, formatRelative, iconSvg, modalAlert, modalConfirm, toast } from "./ui";
 import { windowReady } from "./win";
 
@@ -16,6 +16,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
   let tab: Tab = "boxes";
   let preview: ArchivePreview | null = null;
   let selected: Set<string> = new Set();
+  let extraDirs: string[] = [];
 
   root.innerHTML = `
     <div class="app-shell">
@@ -77,6 +78,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
                   <strong>${escapeHtml(b.name)}</strong>
                   ${b.visible ? "" : `<span class="pill muted">已隐藏</span>`}
                   ${b.pinned ? `<span class="pill">置顶</span>` : ""}
+                  ${b.locked ? `<span class="pill">已锁定</span>` : ""}
                   ${b.exists ? "" : `<span class="pill muted">文件夹不存在</span>`}
                 </div>
                 <div class="box-path" title="${escapeHtml(b.folder)}">${escapeHtml(b.folder)}</div>
@@ -99,6 +101,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           <button class="btn btn-primary" data-act="new-box">${iconSvg("plus", 14)} 新建盒子</button>
           <button class="btn" data-act="show-all">显示全部</button>
           <button class="btn" data-act="hide-all">隐藏全部</button>
+          <button class="btn" data-act="check-shortcuts">检查失效快捷方式</button>
         </div>
       </header>
       <div class="box-grid">${cards}</div>`;
@@ -179,22 +182,62 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
 
   // ---------- 一键归档 ----------
 
-  function rulesFormHtml(r: ArchiveRules): string {
-    const rows = r.categories
+  function policyLabel(p: string | undefined): string {
+    if (p === "overwrite") return "覆盖目标";
+    if (p === "skip") return "跳过";
+    return "保留两者（自动加编号）";
+  }
+
+  function extraDirsHtml(): string {
+    if (!extraDirs.length) return `<div class="muted-line">没有额外目录</div>`;
+    return extraDirs
       .map(
-        (c) => `<tr data-cat="${escapeHtml(c.key)}">
-          <td><input type="checkbox" data-cat-enabled ${c.enabled ? "checked" : ""} /></td>
-          <td><input type="text" data-cat-name value="${escapeHtml(c.name)}" /></td>
-          <td><input type="text" data-cat-folder value="${escapeHtml(c.folder)}" /></td>
-          <td><input type="text" data-cat-exts value="${escapeHtml(c.exts.join(", "))}" ${c.key === "other" ? 'placeholder="兜底：没匹配到的文件都归到这里"' : ""} /></td>
-        </tr>`,
+        (d, i) => `<div class="dir-row" data-extra-dir="${i}"><code>${escapeHtml(d)}</code><button type="button" class="btn btn-sm" data-act="remove-extra-dir" data-index="${i}">移除</button></div>`,
       )
       .join("");
+  }
+
+  function renderExtraDirs(): void {
+    const list = document.getElementById("extra-dir-list");
+    if (list) list.innerHTML = extraDirsHtml();
+  }
+
+  function rulesFormHtml(r: ArchiveRules): string {
+    const bodies = r.categories
+      .map(
+        (c) => `<tbody data-cat="${escapeHtml(c.key)}">
+          <tr class="rule-main">
+            <td><input type="checkbox" data-cat-enabled ${c.enabled ? "checked" : ""} /></td>
+            <td><input type="text" data-cat-name value="${escapeHtml(c.name)}" /></td>
+            <td><input type="text" data-cat-folder value="${escapeHtml(c.folder)}" /></td>
+            <td><input type="text" data-cat-exts value="${escapeHtml(c.exts.join(", "))}" ${c.key === "other" ? 'placeholder="兜底：没匹配到的文件都归到这里"' : ""} /></td>
+          </tr>
+          <tr class="rule-cond">
+            <td></td>
+            <td colspan="3">
+              <div class="cond-line">
+                <label>关键词<input type="text" data-cat-keywords value="${escapeHtml((c.keywords || []).join(", "))}" placeholder="选填，逗号分隔" /></label>
+                <label>正则<input type="text" data-cat-regex value="${escapeHtml(c.regex || "")}" placeholder="选填" /></label>
+                <label>大小<input type="number" data-cat-min min="0" step="0.1" value="${c.min_size_mb ?? ""}" placeholder="最小" />–<input type="number" data-cat-max min="0" step="0.1" value="${c.max_size_mb ?? ""}" placeholder="最大" /> MB</label>
+                <label>修改超过<input type="number" data-cat-older min="0" step="1" value="${c.older_than_days ?? ""}" placeholder="不限" /> 天</label>
+              </div>
+            </td>
+          </tr>
+        </tbody>`,
+      )
+      .join("");
+    const policy = settings?.conflict_policy || "rename";
+    const policyHint =
+      policy === "overwrite"
+        ? "覆盖会替换目标位置的同名文件，撤销也不能恢复被覆盖的文件。"
+        : policy === "skip"
+          ? "目标位置已有同名文件时，这个文件不动。"
+          : "目标重名时自动加 (1)(2)，两个文件都保留。";
     return `
-      <header class="topbar"><div><h1>一键归档</h1><p class="sub">按扩展名和修改时间把桌面文件收进文件夹。先预览，确认后才移动；只移动，不删除。</p></div></header>
+      <header class="topbar"><div><h1>一键归档</h1><p class="sub">按扩展名、修改时间和文件名条件把桌面文件收进文件夹。先预览，确认后才移动；只移动，不删除。</p></div></header>
       <div class="panel">
         <h3>规则</h3>
-        <p class="panel-sub">只处理桌面和公共桌面里的文件，不移动文件夹，不碰 desktop.ini 这类系统文件。</p>
+        <p class="panel-sub">默认只处理桌面和公共桌面里的文件，不移动文件夹，不碰 desktop.ini 这类系统文件。每条分类可以再加条件：关键词、正则、大小范围、修改天数；条件都满足才归到这一类。</p>
         <label class="switch-row"><div><b>按扩展名归类</b><span>按下面的分类移动到对应文件夹</span></div><input type="checkbox" id="rule-by-ext" ${r.by_ext ? "checked" : ""} /></label>
         <label class="switch-row"><div><b>按修改时间归档</b><span>超过指定天数没修改的文件，优先移到归档文件夹</span></div><input type="checkbox" id="rule-by-time" ${r.by_time ? "checked" : ""} /></label>
         <div class="form-grid">
@@ -205,13 +248,18 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         <label class="check"><input type="checkbox" id="rule-public" ${r.include_public ? "checked" : ""} /> 同时处理公共桌面（%PUBLIC%\\Desktop）</label>
         <div class="rule-table-wrap"><table class="rule-table" id="rule-table">
           <thead><tr><th>启用</th><th>分类</th><th>目标文件夹</th><th>扩展名（逗号分隔）</th></tr></thead>
-          <tbody>${rows}</tbody>
+          ${bodies}
         </table></div>
+        <div class="extra-dirs">
+          <div class="extra-head"><b>额外来源目录</b><span class="muted-line">默认只处理桌面和公共桌面。需要时加上下载、文档等目录，默认不启用。</span></div>
+          <div id="extra-dir-list">${extraDirsHtml()}</div>
+          <div class="row-input"><input type="text" id="extra-dir-input" placeholder="例如 C:\\Users\\你\\Downloads" /><button type="button" class="btn btn-sm" data-act="pick-extra-dir">选择…</button><button type="button" class="btn btn-sm" data-act="add-extra-dir">添加</button></div>
+        </div>
         <div class="row-actions"><button class="btn" id="save-rules">保存规则</button><span class="muted-line">改了规则先保存，再点下面的预览。</span></div>
       </div>
       <div class="panel">
         <div class="panel-head"><h3>预览</h3><button class="btn btn-primary" id="preview-btn">${iconSvg("search", 14)} 预览将移动的文件</button></div>
-        <p class="panel-sub">预览只读，不动文件。目标重名时自动加 (1)(2)，不覆盖已有文件。</p>
+        <p class="panel-sub">预览只读，不动文件。重名处理：${policyLabel(policy)}（设置 → 通用可改）。${policyHint}</p>
         <div id="preview-area">${previewHtml()}</div>
       </div>`;
   }
@@ -223,11 +271,18 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     const rows = p.items
       .map((it) => {
         const rel = it.dst.startsWith(p.target_root) ? it.dst.slice(p.target_root.length).replace(/^[\\/]+/, "") : it.dst;
+        const mark = it.overwrite
+          ? ` <span class="pill danger">目标已存在，将覆盖</span>`
+          : it.conflict_skip
+            ? ` <span class="pill muted">目标已存在，将跳过</span>`
+            : it.renamed
+              ? ` <span class="pill muted">重名已编号</span>`
+              : "";
         return `<tr data-src="${escapeHtml(it.src)}">
           <td><input type="checkbox" class="pv-check" ${selected.has(it.src) ? "checked" : ""} /></td>
-          <td><span class="pv-name">${escapeHtml(it.name)}</span>${it.from_public ? ` <span class="pill muted">公共桌面</span>` : ""}</td>
+          <td><span class="pv-name">${escapeHtml(it.name)}</span>${it.from_public ? ` <span class="pill muted">公共桌面</span>` : ""}${it.source_dir ? `<span class="pv-src" title="${escapeHtml(it.source_dir)}">${escapeHtml(it.source_dir)}</span>` : ""}</td>
           <td>${escapeHtml(it.category)}</td>
-          <td class="pv-dst" title="${escapeHtml(it.dst)}">${escapeHtml(rel)}${it.renamed ? ` <span class="pill muted">重名已编号</span>` : ""}</td>
+          <td class="pv-dst" title="${escapeHtml(it.dst)}">${escapeHtml(rel)}${mark}</td>
           <td class="pv-time">${formatRelative(it.modified)}</td>
         </tr>`;
       })
@@ -240,14 +295,16 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       : "";
     const table = total
       ? `<div class="pv-table-wrap"><table class="pv-table">
-          <thead><tr><th><input type="checkbox" id="pv-all" ${selected.size === total && total > 0 ? "checked" : ""} /></th><th>文件</th><th>分类</th><th>移动到</th><th>修改时间</th></tr></thead>
+          <thead><tr><th><input type="checkbox" id="pv-all" ${selected.size === total && total > 0 ? "checked" : ""} /></th><th>文件 / 来源</th><th>分类</th><th>移动到</th><th>修改时间</th></tr></thead>
           <tbody>${rows}</tbody>
         </table></div>`
       : `<div class="muted-line">桌面和公共桌面没有符合规则的文件。</div>`;
+    const overwriteCount = p.items.filter((it) => it.overwrite).length;
     return `
       <div class="pv-summary">
         <div><span>桌面</span><code>${escapeHtml(p.desktop_dir || "（未找到桌面）")}</code></div>
         <div><span>归档到</span><code>${escapeHtml(p.target_root || "—")}</code></div>
+        <div><span>重名处理</span><b>${policyLabel(p.conflict_policy)}</b>${overwriteCount ? ` <span class="pill danger">${overwriteCount} 个会覆盖同名文件</span>` : ""}</div>
         <div><span>结果</span><b>将移动 ${total} 个文件</b>，跳过 ${p.skipped.length} 项</div>
       </div>
       ${table}
@@ -260,6 +317,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
 
   function renderArchive(): void {
     if (!rules) return;
+    extraDirs = [...(rules.extra_dirs || [])];
     content.innerHTML = rulesFormHtml(rules);
   }
 
@@ -272,17 +330,34 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     if (!rules) return null;
     const val = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value ?? "";
     const chk = (id: string) => Boolean((document.getElementById(id) as HTMLInputElement | null)?.checked);
-    const rows = Array.from(document.querySelectorAll<HTMLElement>("#rule-table tr[data-cat]"));
-    const categories = rows.map((tr) => ({
-      key: tr.dataset.cat || "",
-      name: (tr.querySelector("[data-cat-name]") as HTMLInputElement).value.trim(),
-      folder: (tr.querySelector("[data-cat-folder]") as HTMLInputElement).value.trim(),
-      exts: (tr.querySelector("[data-cat-exts]") as HTMLInputElement).value
-        .split(/[,，\s]+/)
-        .map((s) => s.trim().replace(/^\./, "").toLowerCase())
-        .filter(Boolean),
-      enabled: (tr.querySelector("[data-cat-enabled]") as HTMLInputElement).checked,
-    }));
+    const bodies = Array.from(document.querySelectorAll<HTMLElement>("#rule-table tbody[data-cat]"));
+    const numOrNull = (raw: string): number | null => {
+      const t = raw.trim();
+      if (!t) return null;
+      const n = Number(t);
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+    const categories = bodies.map((tb) => {
+      const q = (sel: string) => tb.querySelector(sel) as HTMLInputElement | null;
+      return {
+        key: tb.dataset.cat || "",
+        name: (q("[data-cat-name]")?.value ?? "").trim(),
+        folder: (q("[data-cat-folder]")?.value ?? "").trim(),
+        exts: (q("[data-cat-exts]")?.value ?? "")
+          .split(/[,，\s]+/)
+          .map((s) => s.trim().replace(/^\./, "").toLowerCase())
+          .filter(Boolean),
+        enabled: Boolean(q("[data-cat-enabled]")?.checked),
+        keywords: (q("[data-cat-keywords]")?.value ?? "")
+          .split(/[,，]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        regex: (q("[data-cat-regex]")?.value ?? "").trim(),
+        min_size_mb: numOrNull(q("[data-cat-min]")?.value ?? ""),
+        max_size_mb: numOrNull(q("[data-cat-max]")?.value ?? ""),
+        older_than_days: numOrNull(q("[data-cat-older]")?.value ?? ""),
+      };
+    });
     return {
       version: 1,
       by_ext: chk("rule-by-ext"),
@@ -291,6 +366,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       older_folder: val("rule-older-folder"),
       target_root: val("rule-target-root"),
       include_public: chk("rule-public"),
+      extra_dirs: [...extraDirs],
       categories,
     };
   }
@@ -313,7 +389,8 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     if (!saved) return;
     try {
       preview = await api.previewArchive();
-      selected = new Set(preview.items.map((it) => it.src));
+      // 按跳过策略会被跳过的先不勾选
+      selected = new Set(preview.items.filter((it) => !it.conflict_skip).map((it) => it.src));
       render();
     } catch (e) {
       toast(String(e));
@@ -324,9 +401,10 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     if (!preview || !selected.size) return;
     const p = preview;
     const items: ArchiveItem[] = p.items.filter((it) => selected.has(it.src));
+    const overwrites = items.filter((it) => it.overwrite).length;
     const ok = await modalConfirm({
       title: "执行归档",
-      message: `将移动 ${items.length} 个文件到：\n${p.target_root}\n移动后可以在「移动日志」里整批撤销。`,
+      message: `将移动 ${items.length} 个文件到：\n${p.target_root}\n移动后可以在「移动日志」里整批撤销。${overwrites ? `\n其中 ${overwrites} 个会覆盖目标位置已有的同名文件。` : ""}`,
       details: items.slice(0, 8).map((it) => `${it.name} → ${it.category}`),
       more: items.length > 8 ? `还有 ${items.length - 8} 个` : undefined,
       confirmText: `移动 ${items.length} 个文件`,
@@ -382,9 +460,10 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
                 </li>`;
               })
               .join("");
+            const kindLabel = b.kind === "archive" ? "归档" : b.kind === "shortcuts" ? "失效快捷方式" : "拖入";
             return `<article class="batch-item" data-id="${escapeHtml(b.id)}">
               <div class="batch-head">
-                <span class="pill">${b.kind === "archive" ? "归档" : "拖入"}</span>
+                <span class="pill">${kindLabel}</span>
                 <strong>${escapeHtml(b.title)}</strong>
                 <span class="batch-time">${formatDateTime(b.created_at)}</span>
                 <span class="pill muted">成功 ${moved} · 跳过 ${skipped}${failed ? ` · 失败 ${failed}` : ""}</span>
@@ -464,6 +543,53 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     }
   }
 
+  // ---------- 失效快捷方式 ----------
+
+  function openBrokenShortcutsDialog(list: BrokenShortcut[]): void {
+    if (!list.length) {
+      void modalAlert({ title: "检查失效快捷方式", message: "桌面和公共桌面没有发现失效的快捷方式。" });
+      return;
+    }
+    const wrap = document.createElement("div");
+    wrap.className = "modal-mask";
+    wrap.innerHTML = `
+      <div class="modal-box shortcut-modal" role="dialog" aria-modal="true">
+        <h3>失效的快捷方式（${list.length} 个）</h3>
+        <p>这些快捷方式指向的文件或目录已经不存在。只会移动到桌面的 _失效快捷方式 文件夹，写入移动日志，可以撤销，不删除。</p>
+        <ul class="modal-list shortcut-list">${list
+          .map((s) => `<li><b>${escapeHtml(s.name)}</b><span class="shortcut-target">${escapeHtml(s.target || "（没有目标）")}</span></li>`)
+          .join("")}</ul>
+        <div class="modal-actions">
+          <button class="btn" data-v="cancel">关闭</button>
+          <button class="btn btn-primary" data-v="move">移到 _失效快捷方式 文件夹</button>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    wrap.addEventListener("click", (e) => {
+      const t = e.target as HTMLElement;
+      if (t === wrap) {
+        wrap.remove();
+        return;
+      }
+      const v = t.closest("[data-v]")?.getAttribute("data-v");
+      if (v === "cancel") wrap.remove();
+      if (v === "move") {
+        wrap.remove();
+        void (async () => {
+          try {
+            const batch = await api.moveBrokenShortcuts(list);
+            const moved = batch.items.filter((i) => i.status === "moved").length;
+            toast(`已移动 ${moved} 个失效快捷方式，可在移动日志里撤销`);
+            await refreshBoxes();
+            await refreshBatches();
+          } catch (err) {
+            toast(String(err));
+          }
+        })();
+      }
+    });
+  }
+
   // ---------- 事件 ----------
 
   root.addEventListener("click", (e) => {
@@ -495,6 +621,52 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     }
     if (act === "hide-all") {
       void api.hideAllBoxes().then(refreshBoxes).catch((err) => toast(String(err)));
+      return;
+    }
+    if (act === "check-shortcuts") {
+      void (async () => {
+        try {
+          const list = await api.findBrokenShortcuts();
+          openBrokenShortcutsDialog(list);
+        } catch (err) {
+          toast(String(err));
+        }
+      })();
+      return;
+    }
+    if (act === "add-extra-dir") {
+      const input = document.getElementById("extra-dir-input") as HTMLInputElement | null;
+      const v = input?.value.trim() || "";
+      if (!v) {
+        toast("请填写目录路径");
+        return;
+      }
+      if (extraDirs.some((d) => d.toLowerCase() === v.toLowerCase())) {
+        toast("这个目录已经在列表里");
+        return;
+      }
+      extraDirs.push(v);
+      if (input) input.value = "";
+      renderExtraDirs();
+      return;
+    }
+    if (act === "remove-extra-dir") {
+      const idx = Number((actEl as HTMLElement).dataset.index);
+      if (Number.isInteger(idx) && idx >= 0 && idx < extraDirs.length) {
+        extraDirs.splice(idx, 1);
+        renderExtraDirs();
+      }
+      return;
+    }
+    if (act === "pick-extra-dir") {
+      void api.pickFolder("选择额外来源目录").then((p) => {
+        if (p) {
+          const input = document.getElementById("extra-dir-input") as HTMLInputElement | null;
+          if (input) input.value = p;
+        } else if (!isTauri) {
+          toast("浏览器预览里请直接填写文件夹路径");
+        }
+      });
       return;
     }
     if (act === "show" && boxId) {
@@ -588,6 +760,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
   await onEvent("rules-changed", async () => {
     try {
       rules = await api.getRules();
+      extraDirs = [...(rules.extra_dirs || [])];
       if (tab === "archive") render();
     } catch {
       /* ignore */
@@ -606,6 +779,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
   settings = boot.settings;
   boxes = boot.boxes;
   rules = boot.rules;
+  extraDirs = [...(rules.extra_dirs || [])];
   applyAppTheme(settings.theme);
   batches = await api.listBatches();
   const pending = await api.takeManagerTab();

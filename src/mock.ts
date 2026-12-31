@@ -13,6 +13,7 @@ interface MockBox {
   opacity: number;
   pinned: boolean;
   visible: boolean;
+  locked: boolean;
   window: T.WindowState | null;
   created_at: string;
 }
@@ -22,6 +23,7 @@ interface MockState {
   folders: Record<string, T.FileEntry[]>;
   desktop: T.FileEntry[];
   publicDesktop: T.FileEntry[];
+  brokenShortcuts: T.BrokenShortcut[];
   rules: T.ArchiveRules;
   batches: T.MoveBatch[];
   settings: T.Settings;
@@ -105,6 +107,18 @@ function mkDir(name: string, ageDays: number, now: number): T.FileEntry {
 }
 
 function defaultRules(): T.ArchiveRules {
+  const mk = (key: string, name: string, exts: string[]): T.CategoryRule => ({
+    key,
+    name,
+    folder: name,
+    exts,
+    enabled: true,
+    keywords: [],
+    regex: "",
+    min_size_mb: null,
+    max_size_mb: null,
+    older_than_days: null,
+  });
   return {
     version: 1,
     by_ext: true,
@@ -113,13 +127,14 @@ function defaultRules(): T.ArchiveRules {
     older_folder: "归档",
     target_root: "",
     include_public: true,
+    extra_dirs: [],
     categories: [
-      { key: "doc", name: "文档", folder: "文档", exts: ["doc", "docx", "pdf", "txt", "md", "xls", "xlsx", "ppt", "pptx", "csv", "wps", "rtf", "odt", "ods"], enabled: true },
-      { key: "image", name: "图片", folder: "图片", exts: ["jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "svg", "tif", "tiff", "psd"], enabled: true },
-      { key: "archive", name: "压缩包", folder: "压缩包", exts: ["zip", "rar", "7z", "tar", "gz", "bz2", "xz"], enabled: true },
-      { key: "installer", name: "安装包", folder: "安装包", exts: ["exe", "msi", "msix", "appx"], enabled: true },
-      { key: "media", name: "音视频", folder: "音视频", exts: ["mp3", "wav", "flac", "aac", "m4a", "ogg", "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "wma"], enabled: true },
-      { key: "other", name: "其他", folder: "其他", exts: ["lnk", "url", "iso", "ini", "log"], enabled: true },
+      mk("doc", "文档", ["doc", "docx", "pdf", "txt", "md", "xls", "xlsx", "ppt", "pptx", "csv", "wps", "rtf", "odt", "ods"]),
+      mk("image", "图片", ["jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "svg", "tif", "tiff", "psd"]),
+      mk("archive", "压缩包", ["zip", "rar", "7z", "tar", "gz", "bz2", "xz"]),
+      mk("installer", "安装包", ["exe", "msi", "msix", "appx"]),
+      mk("media", "音视频", ["mp3", "wav", "flac", "aac", "m4a", "ogg", "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "wma"]),
+      mk("other", "其他", ["lnk", "url", "iso", "ini", "log"]),
     ],
   };
 }
@@ -138,6 +153,10 @@ function defaultSettings(): T.Settings {
     data_dir: "",
     backup_keep: 10,
     last_backup: null,
+    conflict_policy: "rename",
+    auto_archive_enabled: false,
+    auto_archive_time: "21:00",
+    last_auto_archive: null,
   };
 }
 
@@ -145,14 +164,16 @@ function seedState(): MockState {
   const now = Date.now();
   const workFolder = joinPath(DESKTOP, "工作");
   const mediaFolder = joinPath(DESKTOP, "素材");
+  const downloadsFolder = "C:\\Users\\你\\Downloads";
   return {
     boxes: [
-      { id: "b-demo-1", name: "工作", color: "blue", folder: workFolder, opacity: 0.92, pinned: true, visible: true, window: null, created_at: nowIso() },
-      { id: "b-demo-2", name: "素材", color: "pink", folder: mediaFolder, opacity: 0.92, pinned: true, visible: true, window: null, created_at: nowIso() },
+      { id: "b-demo-1", name: "工作", color: "blue", folder: workFolder, opacity: 0.92, pinned: true, visible: true, locked: false, window: null, created_at: nowIso() },
+      { id: "b-demo-2", name: "素材", color: "pink", folder: mediaFolder, opacity: 0.92, pinned: true, visible: true, locked: false, window: null, created_at: nowIso() },
     ],
     folders: {
       [workFolder]: [mkFile("周报.docx", 22, 1, now), mkFile("项目计划.xlsx", 40, 2, now), mkFile("客户名单.csv", 6, 3, now)],
       [mediaFolder]: [mkFile("封面.png", 900, 2, now), mkFile("背景.jpg", 1500, 4, now)],
+      [downloadsFolder]: [mkFile("下载文档.pdf", 200, 1, now), mkFile("下载图片.png", 1600, 2, now)],
     },
     desktop: [
       mkFile("会议纪要.docx", 24, 0.1, now),
@@ -170,6 +191,10 @@ function seedState(): MockState {
       mkDir("临时文件夹", 5, now),
     ],
     publicDesktop: [mkFile("公共文档.pdf", 120, 2, now)],
+    brokenShortcuts: [
+      { name: "旧版工具.lnk", path: joinPath(DESKTOP, "旧版工具.lnk"), target: "C:\\Program Files\\旧版工具\\tool.exe" },
+      { name: "已删除的项目.url", path: joinPath(DESKTOP, "已删除的项目.url"), target: "C:\\Users\\你\\Documents\\已删除的项目" },
+    ],
     rules: defaultRules(),
     batches: [],
     settings: defaultSettings(),
@@ -185,10 +210,24 @@ function load(): MockState {
       parsed.settings = { ...defaultSettings(), ...parsed.settings };
       parsed.rules = { ...defaultRules(), ...parsed.rules };
       if (!Array.isArray(parsed.rules.categories) || parsed.rules.categories.length === 0) parsed.rules.categories = defaultRules().categories;
+      parsed.rules.categories = parsed.rules.categories.map((c) => ({
+        ...c,
+        keywords: Array.isArray(c.keywords) ? c.keywords : [],
+        regex: typeof c.regex === "string" ? c.regex : "",
+        min_size_mb: c.min_size_mb ?? null,
+        max_size_mb: c.max_size_mb ?? null,
+        older_than_days: c.older_than_days ?? null,
+      }));
+      if (!Array.isArray(parsed.rules.extra_dirs)) parsed.rules.extra_dirs = [];
       if (!Array.isArray(parsed.boxes)) parsed.boxes = base.boxes;
+      parsed.boxes.forEach((b) => {
+        if (typeof b.locked !== "boolean") b.locked = false;
+      });
       if (!parsed.folders) parsed.folders = base.folders;
+      else parsed.folders = { ...base.folders, ...parsed.folders };
       if (!Array.isArray(parsed.desktop)) parsed.desktop = base.desktop;
       if (!Array.isArray(parsed.publicDesktop)) parsed.publicDesktop = base.publicDesktop;
+      if (!Array.isArray(parsed.brokenShortcuts)) parsed.brokenShortcuts = base.brokenShortcuts;
       if (!Array.isArray(parsed.batches)) parsed.batches = [];
       return parsed;
     }
@@ -248,19 +287,62 @@ function targetRootOf(rules: T.ArchiveRules): string {
   return joinPath(DESKTOP, t);
 }
 
-function classify(rules: T.ArchiveRules, name: string, ageDays: number): { category: string; folder: string } | null {
+function policyOf(s: MockState): T.ConflictPolicy {
+  const p = s.settings.conflict_policy;
+  return p === "skip" || p === "overwrite" ? p : "rename";
+}
+
+function regexMatches(pattern: string, name: string): boolean {
+  const p = String(pattern || "").trim();
+  if (!p) return true;
+  try {
+    return new RegExp(p, "i").test(name);
+  } catch {
+    return false;
+  }
+}
+
+function hasConditions(c: T.CategoryRule): boolean {
+  return (
+    (c.keywords || []).some((k) => String(k).trim()) ||
+    !!String(c.regex || "").trim() ||
+    c.min_size_mb != null ||
+    c.max_size_mb != null ||
+    c.older_than_days != null
+  );
+}
+
+function ruleMatches(c: T.CategoryRule, name: string, size: number, ageDays: number): boolean {
+  const exts = c.exts || [];
+  const cond = hasConditions(c);
+  if (!exts.length && !cond) return false;
+  if (exts.length) {
+    const ext = extOf(name);
+    if (!ext || !exts.some((e) => e.trim().replace(/^\./, "").toLowerCase() === ext)) return false;
+  }
+  const keywords = (c.keywords || []).map((k) => String(k).trim()).filter(Boolean);
+  if (keywords.length) {
+    const lower = name.toLowerCase();
+    if (!keywords.some((k) => lower.includes(k.toLowerCase()))) return false;
+  }
+  if (!regexMatches(c.regex || "", name)) return false;
+  const sizeMb = size / (1024 * 1024);
+  if (c.min_size_mb != null && sizeMb < c.min_size_mb) return false;
+  if (c.max_size_mb != null && sizeMb > c.max_size_mb) return false;
+  if (c.older_than_days != null && ageDays < c.older_than_days) return false;
+  return true;
+}
+
+function classify(rules: T.ArchiveRules, name: string, size: number, ageDays: number): { category: string; folder: string } | null {
   const older = Math.max(1, Number(rules.older_days) || 1);
   if (rules.by_time && ageDays >= older) {
     return { category: "归档", folder: sanitizeFolder(rules.older_folder, "归档") };
   }
   if (!rules.by_ext) return null;
-  const ext = extOf(name);
-  if (ext) {
-    for (const c of rules.categories) {
-      if (!c.enabled || c.key === "other") continue;
-      if (c.exts.some((e) => e.trim().replace(/^\./, "").toLowerCase() === ext)) {
-        return { category: c.name || c.key, folder: sanitizeFolder(c.folder || c.name, c.key) };
-      }
+  for (const c of rules.categories) {
+    if (!c.enabled || c.key === "other") continue;
+    if (ruleMatches(c, name, size, ageDays)) {
+      return { category: c.name || c.key, folder: sanitizeFolder(c.folder || c.name, c.key) };
     }
   }
   const other = rules.categories.find((c) => c.key === "other" && c.enabled);
@@ -270,12 +352,25 @@ function classify(rules: T.ArchiveRules, name: string, ageDays: number): { categ
 
 function previewArchive(s: MockState): T.ArchivePreview {
   const target = targetRootOf(s.rules);
+  const policy = policyOf(s);
   const items: T.ArchiveItem[] = [];
   const skipped: T.SkippedItem[] = [];
   const reservedByDir: Record<string, Set<string>> = {};
   const now = Date.now();
   const dirs: { dir: string; entries: T.FileEntry[]; fromPublic: boolean }[] = [{ dir: DESKTOP, entries: s.desktop, fromPublic: false }];
-  if (s.rules.include_public) dirs.push({ dir: PUBLIC, entries: s.publicDesktop, fromPublic: true });
+  const seen = new Set([DESKTOP.toLowerCase()]);
+  if (s.rules.include_public && !seen.has(PUBLIC.toLowerCase())) {
+    seen.add(PUBLIC.toLowerCase());
+    dirs.push({ dir: PUBLIC, entries: s.publicDesktop, fromPublic: true });
+  }
+  for (const raw of s.rules.extra_dirs || []) {
+    const dir = String(raw || "").trim();
+    if (!dir || seen.has(dir.toLowerCase())) continue;
+    const entries = arrayForDir(s, dir);
+    if (!entries) continue;
+    seen.add(dir.toLowerCase());
+    dirs.push({ dir, entries, fromPublic: false });
+  }
   for (const { dir, entries, fromPublic } of dirs) {
     for (const e of sortEntries(entries)) {
       const src = joinPath(dir, e.name);
@@ -288,24 +383,43 @@ function previewArchive(s: MockState): T.ArchivePreview {
         continue;
       }
       const ageDays = Math.max(0, Math.floor((now - new Date(e.modified).getTime()) / 86400000));
-      const m = classify(s.rules, e.name, ageDays);
+      const m = classify(s.rules, e.name, e.size, ageDays);
       if (!m) {
         skipped.push({ name: e.name, path: src, reason: "没有匹配的规则" });
         continue;
       }
       const folderDir = joinPath(target, m.folder);
       if (!reservedByDir[folderDir]) reservedByDir[folderDir] = new Set((s.folders[folderDir] || []).map((x) => x.name.toLowerCase()));
-      const alloc = allocName(reservedByDir[folderDir], e.name);
+      const reserved = reservedByDir[folderDir];
+      const conflict = reserved.has(e.name.toLowerCase());
+      let dstName = e.name;
+      let renamed = false;
+      let overwrite = false;
+      let conflictSkip = false;
+      if (policy === "skip" && conflict) {
+        conflictSkip = true;
+        reserved.add(e.name.toLowerCase());
+      } else if (policy === "overwrite" && conflict) {
+        overwrite = true;
+        reserved.add(e.name.toLowerCase());
+      } else {
+        const alloc = allocName(reserved, e.name);
+        dstName = alloc.name;
+        renamed = alloc.renamed;
+      }
       items.push({
         src,
-        dst: joinPath(folderDir, alloc.name),
+        dst: joinPath(folderDir, dstName),
         name: e.name,
         category: m.category,
         size: e.size,
         modified: e.modified,
         age_days: ageDays,
-        renamed: alloc.renamed,
+        renamed,
         from_public: fromPublic,
+        source_dir: dir,
+        overwrite,
+        conflict_skip: conflictSkip,
       });
     }
   }
@@ -315,6 +429,7 @@ function previewArchive(s: MockState): T.ArchivePreview {
     target_root: target,
     desktop_dir: DESKTOP,
     public_dir: s.rules.include_public ? PUBLIC : "",
+    conflict_policy: policy,
   };
 }
 
@@ -414,6 +529,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         b.folder = folder;
         if (inp.opacity != null) b.opacity = Math.min(1, Math.max(0.3, inp.opacity));
         if (inp.pinned != null) b.pinned = inp.pinned;
+        if (inp.locked != null) b.locked = Boolean(inp.locked);
         save(s);
         emit("boxes-changed");
         return boxDto(s, b);
@@ -426,6 +542,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         opacity: inp.opacity != null ? Math.min(1, Math.max(0.3, inp.opacity)) : s.settings.default_opacity,
         pinned: inp.pinned != null ? inp.pinned : s.settings.default_pinned,
         visible: true,
+        locked: Boolean(inp.locked),
         window: null,
         created_at: nowIso(),
       };
@@ -477,12 +594,22 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     }
     case "open_box_folder":
       return null;
+    case "open_box_file": {
+      const b = s.boxes.find((x) => x.id === args.id);
+      if (!b) throw new Error("盒子不存在");
+      const name = String(args.name || "");
+      const entries = s.folders[b.folder] || [];
+      if (!entries.some((e) => e.name === name && !e.is_dir)) throw new Error("文件不存在");
+      return null;
+    }
     case "drop_files_to_box": {
       const b = s.boxes.find((x) => x.id === args.id);
       if (!b) throw new Error("盒子不存在");
+      const policy = policyOf(s);
       s.folders[b.folder] = s.folders[b.folder] || [];
+      const folderArr = s.folders[b.folder];
       const items: T.MoveRecord[] = [];
-      const reserved = new Set(s.folders[b.folder].map((e) => e.name.toLowerCase()));
+      const reserved = new Set(folderArr.map((e) => e.name.toLowerCase()));
       for (const raw of (args.paths || []) as string[]) {
         const p = String(raw || "").trim();
         if (!p) continue;
@@ -503,12 +630,54 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
           items.push({ src: p, dst: joinPath(b.folder, name), status: "skipped", message: "只移动文件，文件夹请在资源管理器里移动", undone: false, undo_message: "" });
           continue;
         }
+        const existingIdx = folderArr.findIndex((e) => e.name.toLowerCase() === name.toLowerCase());
+        if (policy === "skip" && existingIdx >= 0) {
+          items.push({ src: p, dst: joinPath(b.folder, name), status: "skipped", message: "目标已存在，按策略跳过", undone: false, undo_message: "" });
+          continue;
+        }
+        if (policy === "overwrite" && existingIdx >= 0) {
+          arr.splice(idx, 1);
+          folderArr[existingIdx] = { ...entry, name };
+          items.push({ src: p, dst: joinPath(b.folder, name), status: "moved", message: "已覆盖目标位置同名文件", undone: false, undo_message: "" });
+          continue;
+        }
         const alloc = allocName(reserved, name);
         arr.splice(idx, 1);
-        s.folders[b.folder].push({ ...entry, name: alloc.name });
+        folderArr.push({ ...entry, name: alloc.name });
+        reserved.add(alloc.name.toLowerCase());
         items.push({ src: p, dst: joinPath(b.folder, alloc.name), status: "moved", message: "", undone: false, undo_message: "" });
       }
       const batch: T.MoveBatch = { id: newBatchId(), kind: "drop", title: `拖入「${b.name}」`, created_at: nowIso(), items, undone_at: null };
+      pushBatch(s, batch);
+      save(s);
+      emit("boxes-changed");
+      emit("logs-changed");
+      return batch;
+    }
+    case "find_broken_shortcuts":
+      return s.brokenShortcuts || [];
+    case "move_broken_shortcuts": {
+      const list: T.BrokenShortcut[] = args.items || [];
+      if (!list.length) throw new Error("没有要移动的快捷方式");
+      const destDir = joinPath(DESKTOP, "_失效快捷方式");
+      s.folders[destDir] = s.folders[destDir] || [];
+      const reserved = new Set(s.folders[destDir].map((e) => e.name.toLowerCase()));
+      const records: T.MoveRecord[] = [];
+      for (const it of list) {
+        const name = basename(it.path);
+        const alloc = allocName(reserved, name);
+        s.folders[destDir].push({ name: alloc.name, is_dir: false, size: 1, modified: nowIso(), ext: extOf(alloc.name) });
+        records.push({ src: it.path, dst: joinPath(destDir, alloc.name), status: "moved", message: "", undone: false, undo_message: "" });
+      }
+      s.brokenShortcuts = (s.brokenShortcuts || []).filter((b) => !list.some((x) => x.path === b.path));
+      const batch: T.MoveBatch = {
+        id: newBatchId(),
+        kind: "shortcuts",
+        title: `失效快捷方式（${list.length} 个）`,
+        created_at: nowIso(),
+        items: records,
+        undone_at: null,
+      };
       pushBatch(s, batch);
       save(s);
       emit("boxes-changed");
@@ -522,13 +691,38 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       r.older_days = Math.min(3650, Math.max(1, Number(r.older_days) || 1));
       r.older_folder = sanitizeFolder(r.older_folder, "归档");
       r.target_root = String(r.target_root || "").trim();
-      r.categories = (r.categories || []).map((c) => ({
-        ...c,
-        key: String(c.key || "other").trim().toLowerCase(),
-        name: String(c.name || "").trim(),
-        folder: String(c.folder || "").trim(),
-        exts: Array.from(new Set((c.exts || []).map((e) => String(e).trim().replace(/^\./, "").toLowerCase()).filter((e) => e && !/[\\/*?\s]/.test(e)))),
-      }));
+      const extraSeen = new Set<string>();
+      r.extra_dirs = [];
+      for (const raw of (args.rules?.extra_dirs || []) as string[]) {
+        const d = String(raw || "").trim();
+        if (!d || extraSeen.has(d.toLowerCase())) continue;
+        extraSeen.add(d.toLowerCase());
+        r.extra_dirs.push(d);
+        if (r.extra_dirs.length >= 20) break;
+      }
+      const numOrNull = (v: any): number | null => {
+        if (v === null || v === undefined || v === "") return null;
+        const n = Number(v);
+        return Number.isFinite(n) && n >= 0 ? n : null;
+      };
+      r.categories = (r.categories || []).map((c) => {
+        const min = numOrNull(c.min_size_mb);
+        const max = numOrNull(c.max_size_mb);
+        const [lo, hi] = min != null && max != null && min > max ? [max, min] : [min, max];
+        const older = numOrNull(c.older_than_days);
+        return {
+          ...c,
+          key: String(c.key || "other").trim().toLowerCase(),
+          name: String(c.name || "").trim(),
+          folder: String(c.folder || "").trim(),
+          exts: Array.from(new Set((c.exts || []).map((e) => String(e).trim().replace(/^\./, "").toLowerCase()).filter((e) => e && !/[\\/*?\s]/.test(e)))),
+          keywords: Array.from(new Set((c.keywords || []).map((k) => String(k).trim()).filter(Boolean))),
+          regex: String(c.regex || "").trim(),
+          min_size_mb: lo,
+          max_size_mb: hi,
+          older_than_days: older != null ? Math.min(3650, Math.round(older)) : null,
+        };
+      });
       s.rules = r;
       save(s);
       emit("rules-changed");
@@ -539,6 +733,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     case "execute_archive": {
       const items: T.ArchiveItem[] = args.items || [];
       if (!items.length) throw new Error("没有要移动的文件");
+      const policy = policyOf(s);
       const records: T.MoveRecord[] = [];
       const reservedByDir: Record<string, Set<string>> = {};
       for (const it of items) {
@@ -552,10 +747,25 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         }
         const dstDir = dirname(it.dst);
         s.folders[dstDir] = s.folders[dstDir] || [];
-        if (!reservedByDir[dstDir]) reservedByDir[dstDir] = new Set(s.folders[dstDir].map((e) => e.name.toLowerCase()));
-        const alloc = allocName(reservedByDir[dstDir], basename(it.dst));
+        const dstArr = s.folders[dstDir];
+        if (!reservedByDir[dstDir]) reservedByDir[dstDir] = new Set(dstArr.map((e) => e.name.toLowerCase()));
+        const reserved = reservedByDir[dstDir];
+        const dstName = basename(it.dst);
+        const existingIdx = dstArr.findIndex((e) => e.name.toLowerCase() === dstName.toLowerCase());
+        if (policy === "skip" && existingIdx >= 0) {
+          records.push({ src: it.src, dst: it.dst, status: "skipped", message: "目标已存在，按策略跳过", undone: false, undo_message: "" });
+          continue;
+        }
+        if (policy === "overwrite" && existingIdx >= 0) {
+          const entry = arr.splice(idx, 1)[0];
+          dstArr[existingIdx] = { ...entry, name: dstName };
+          records.push({ src: it.src, dst: it.dst, status: "moved", message: "已覆盖目标位置同名文件", undone: false, undo_message: "" });
+          continue;
+        }
+        const alloc = policy === "rename" ? allocName(reserved, dstName) : { name: dstName, renamed: false };
         const entry = arr.splice(idx, 1)[0];
-        s.folders[dstDir].push({ ...entry, name: alloc.name });
+        dstArr.push({ ...entry, name: alloc.name });
+        reserved.add(alloc.name.toLowerCase());
         records.push({ src: it.src, dst: joinPath(dstDir, alloc.name), status: "moved", message: "", undone: false, undo_message: "" });
       }
       const batch: T.MoveBatch = { id: newBatchId(), kind: "archive", title: `一键归档（${items.length} 个文件）`, created_at: nowIso(), items: records, undone_at: null };
@@ -593,10 +803,15 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       return s.settings;
     case "save_settings": {
       const old = s.settings;
-      const next = { ...s.settings, ...args.settings, last_backup: old.last_backup, data_dir: old.data_dir };
+      const next = { ...s.settings, ...args.settings, last_backup: old.last_backup, data_dir: old.data_dir, last_auto_archive: old.last_auto_archive };
       next.hotkey_toggle_all = String(next.hotkey_toggle_all || "").trim() || "Ctrl+Alt+D";
       next.box_view = next.box_view === "grid" ? "grid" : "list";
       next.theme = ["light", "dark", "system"].includes(next.theme) ? next.theme : "system";
+      next.conflict_policy = ["rename", "skip", "overwrite"].includes(next.conflict_policy) ? next.conflict_policy : "rename";
+      next.auto_archive_enabled = Boolean(next.auto_archive_enabled);
+      const time = String(next.auto_archive_time || "").trim();
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error("自动归档时间请填 HH:MM，例如 21:00");
+      next.auto_archive_time = time;
       s.settings = next;
       save(s);
       emit("settings-changed", s.settings);

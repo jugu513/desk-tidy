@@ -1,9 +1,11 @@
+use crate::archive;
 use crate::install;
 use crate::models::*;
 use crate::paths;
 use crate::state::AppState;
 use crate::store::Store;
 use crate::windows;
+use chrono::Local;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -179,10 +181,55 @@ pub fn open_box_folder(app: AppHandle, state: State<'_, AppState>, id: String) -
 }
 
 #[tauri::command]
+pub fn open_box_file(app: AppHandle, state: State<'_, AppState>, id: String, name: String) -> Result<(), String> {
+    let folder = {
+        let store = lock_store(&state)?;
+        store
+            .get_box_meta(&id)
+            .map(|b| b.folder)
+            .ok_or_else(|| "盒子不存在".to_string())?
+    };
+    if folder.trim().is_empty() {
+        return Err("这个盒子还没有设置文件夹".into());
+    }
+    if !crate::mover::valid_file_name(&name) {
+        return Err("文件名无效".into());
+    }
+    let path = PathBuf::from(folder).join(&name);
+    if !path.is_file() {
+        return Err("文件不存在".into());
+    }
+    app.opener()
+        .open_path(path.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| format!("打开文件失败: {e}"))
+}
+
+#[tauri::command]
 pub fn drop_files_to_box(app: AppHandle, state: State<'_, AppState>, id: String, paths: Vec<String>) -> Result<MoveBatch, String> {
     let batch = {
         let mut store = lock_store(&state)?;
         store.drop_to_box(&id, &paths)?
+    };
+    emit_changed(&app, &["boxes-changed", "logs-changed"]);
+    Ok(batch)
+}
+
+#[tauri::command]
+pub async fn find_broken_shortcuts() -> Vec<BrokenShortcut> {
+    tauri::async_runtime::spawn_blocking(crate::shortcuts::find_broken_shortcuts)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn move_broken_shortcuts(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    items: Vec<BrokenShortcut>,
+) -> Result<MoveBatch, String> {
+    let batch = {
+        let mut store = lock_store(&state)?;
+        store.move_broken_shortcuts(&items)?
     };
     emit_changed(&app, &["boxes-changed", "logs-changed"]);
     Ok(batch)
@@ -218,6 +265,38 @@ pub fn execute_archive(app: AppHandle, state: State<'_, AppState>, items: Vec<Ar
     };
     emit_changed(&app, &["boxes-changed", "logs-changed"]);
     Ok(batch)
+}
+
+/// 后台线程每 30 秒调一次：开启自动归档、到点且当天没执行过，就按当前规则归档一批。
+pub fn auto_archive_tick(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let items = {
+        let mut store = lock_store(&state)?;
+        let s = store.settings.clone();
+        if !archive::auto_archive_due(
+            s.auto_archive_enabled,
+            &s.auto_archive_time,
+            s.last_auto_archive.as_deref(),
+            Local::now(),
+        ) {
+            return Ok(());
+        }
+        // 先记下今天已执行，避免执行失败或没有文件时每 30 秒重复扫描
+        store.mark_auto_archive(&crate::mover::now_str())?;
+        store.preview_archive().items
+    };
+    if items.is_empty() {
+        install::log_startup("自动归档：没有符合规则的文件");
+        return Ok(());
+    }
+    let batch = {
+        let mut store = lock_store(&state)?;
+        store.execute_archive_auto(items)?
+    };
+    let moved = batch.items.iter().filter(|i| i.status == "moved").count();
+    install::log_startup(&format!("自动归档：移动 {moved} 个文件"));
+    emit_changed(app, &["boxes-changed", "logs-changed"]);
+    Ok(())
 }
 
 #[tauri::command]

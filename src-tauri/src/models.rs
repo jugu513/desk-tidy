@@ -45,6 +45,12 @@ fn default_confirm_drop() -> bool {
 fn default_categories() -> Vec<CategoryRule> {
     default_category_rules()
 }
+fn default_conflict_policy() -> String {
+    "rename".into()
+}
+fn default_auto_archive_time() -> String {
+    "21:00".into()
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct WindowState {
@@ -73,6 +79,8 @@ pub struct BoxMeta {
     #[serde(default = "default_true")]
     pub visible: bool,
     #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
     pub window: Option<WindowState>,
     #[serde(default)]
     pub created_at: String,
@@ -88,6 +96,7 @@ impl Default for BoxMeta {
             opacity: DEFAULT_OPACITY,
             pinned: true,
             visible: true,
+            locked: false,
             window: None,
             created_at: String::new(),
         }
@@ -120,6 +129,7 @@ pub struct BoxDto {
     pub opacity: f64,
     pub pinned: bool,
     pub visible: bool,
+    pub locked: bool,
     pub window: Option<WindowState>,
     pub created_at: String,
     pub exists: bool,
@@ -141,6 +151,8 @@ pub struct BoxInput {
     pub opacity: Option<f64>,
     #[serde(default)]
     pub pinned: Option<bool>,
+    #[serde(default)]
+    pub locked: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -169,6 +181,14 @@ pub struct Settings {
     pub backup_keep: u32,
     #[serde(default)]
     pub last_backup: Option<String>,
+    #[serde(default = "default_conflict_policy")]
+    pub conflict_policy: String,
+    #[serde(default)]
+    pub auto_archive_enabled: bool,
+    #[serde(default = "default_auto_archive_time")]
+    pub auto_archive_time: String,
+    #[serde(default)]
+    pub last_auto_archive: Option<String>,
 }
 
 impl Default for Settings {
@@ -186,6 +206,10 @@ impl Default for Settings {
             data_dir: String::new(),
             backup_keep: default_backup_keep(),
             last_backup: None,
+            conflict_policy: default_conflict_policy(),
+            auto_archive_enabled: false,
+            auto_archive_time: default_auto_archive_time(),
+            last_auto_archive: None,
         }
     }
 }
@@ -201,6 +225,20 @@ pub struct CategoryRule {
     pub exts: Vec<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// 文件名关键词，命中任意一个即可；空表示不限制
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    /// 文件名正则，选填；无效正则按不匹配处理
+    #[serde(default)]
+    pub regex: String,
+    /// 大小范围（MB），None 表示不限
+    #[serde(default)]
+    pub min_size_mb: Option<f64>,
+    #[serde(default)]
+    pub max_size_mb: Option<f64>,
+    /// 修改时间超过多少天，None 表示不限
+    #[serde(default)]
+    pub older_than_days: Option<u32>,
 }
 
 pub fn default_category_rules() -> Vec<CategoryRule> {
@@ -210,6 +248,11 @@ pub fn default_category_rules() -> Vec<CategoryRule> {
         folder: name.into(),
         exts: exts.iter().map(|s| s.to_string()).collect(),
         enabled: true,
+        keywords: Vec::new(),
+        regex: String::new(),
+        min_size_mb: None,
+        max_size_mb: None,
+        older_than_days: None,
     };
     vec![
         mk(
@@ -246,6 +289,9 @@ pub struct ArchiveRules {
     pub target_root: String,
     #[serde(default = "default_true")]
     pub include_public: bool,
+    /// 额外来源目录，默认空（只处理桌面和公共桌面）
+    #[serde(default)]
+    pub extra_dirs: Vec<String>,
     #[serde(default = "default_categories")]
     pub categories: Vec<CategoryRule>,
 }
@@ -260,6 +306,7 @@ impl Default for ArchiveRules {
             older_folder: default_older_folder(),
             target_root: String::new(),
             include_public: true,
+            extra_dirs: Vec::new(),
             categories: default_category_rules(),
         }
     }
@@ -274,9 +321,16 @@ pub struct ArchiveItem {
     pub size: u64,
     pub modified: String,
     pub age_days: i64,
+    #[serde(default)]
     pub renamed: bool,
     #[serde(default)]
     pub from_public: bool,
+    #[serde(default)]
+    pub source_dir: String,
+    #[serde(default)]
+    pub overwrite: bool,
+    #[serde(default)]
+    pub conflict_skip: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -293,6 +347,14 @@ pub struct ArchivePreview {
     pub target_root: String,
     pub desktop_dir: String,
     pub public_dir: String,
+    pub conflict_policy: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BrokenShortcut {
+    pub name: String,
+    pub path: String,
+    pub target: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

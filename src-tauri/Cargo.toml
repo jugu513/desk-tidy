@@ -29,6 +29,7 @@ dirs = "6"
 chrono = { version = "0.4", features = ["serde"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 rand = "0.8"
+regex = "1"
 
 [target.'cfg(windows)'.dependencies]
 mslnk = "0.1.8"
