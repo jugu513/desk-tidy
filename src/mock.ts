@@ -27,6 +27,7 @@ interface MockState {
   rules: T.ArchiveRules;
   batches: T.MoveBatch[];
   settings: T.Settings;
+  aiHistory: T.AiHistoryEntry[];
 }
 
 const listeners = new Map<string, Set<(p: any) => void>>();
@@ -217,6 +218,7 @@ function seedState(): MockState {
     rules: defaultRules(),
     batches: [],
     settings: defaultSettings(),
+    aiHistory: [],
   };
 }
 
@@ -249,6 +251,7 @@ function load(): MockState {
       if (!Array.isArray(parsed.publicDesktop)) parsed.publicDesktop = base.publicDesktop;
       if (!Array.isArray(parsed.brokenShortcuts)) parsed.brokenShortcuts = base.brokenShortcuts;
       if (!Array.isArray(parsed.batches)) parsed.batches = [];
+      if (!Array.isArray(parsed.aiHistory)) parsed.aiHistory = [];
       return parsed;
     }
   } catch {
@@ -620,7 +623,14 @@ function mockDirectName(raw: string): string {
   return t;
 }
 
-function ensureMockDirs(s: MockState, baseDir: string, segs: string[], messages: string[], announceExisting: boolean): string {
+function ensureMockDirs(
+  s: MockState,
+  baseDir: string,
+  segs: string[],
+  messages: string[],
+  announceExisting: boolean,
+  created: string[] = [],
+): string {
   let parentDir = baseDir;
   let rel = "";
   for (const seg of segs) {
@@ -632,6 +642,7 @@ function ensureMockDirs(s: MockState, baseDir: string, segs: string[], messages:
     if (!existing) {
       parentArr.push(mkDir(seg, 0, Date.now()));
       messages.push(`已新建文件夹：${rel}`);
+      if (!created.includes(rel)) created.push(rel);
     } else if (announceExisting) {
       messages.push(`文件夹已存在：${rel}`);
     }
@@ -639,6 +650,19 @@ function ensureMockDirs(s: MockState, baseDir: string, segs: string[], messages:
     parentDir = full;
   }
   return parentDir;
+}
+
+function mockChoiceOf(instruction: string): string {
+  const t = String(instruction || "");
+  if (/重命名|改名|改为|改成/.test(t)) return "rename";
+  if (/新建|创建/.test(t)) return "folder";
+  if (/整理|分类|移到|移动到|整理到|放进|放到|移入|归类/.test(t)) return "tidy";
+  return "tidy";
+}
+
+function localTimestamp(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
 function mockAiPlan(s: MockState, box: MockBox, instruction: string): T.AiPlan {
@@ -697,22 +721,26 @@ function mockAiPlan(s: MockState, box: MockBox, instruction: string): T.AiPlan {
         ? "精准模式：多轮复核通过，计划可以执行"
         : "标准模式：已复核，计划可以执行";
   const rounds = mode === "fast" ? 1 : mode === "precise" ? 3 : 2;
-  return { mode, plan: ops.join("\n"), review, authorized: true, rounds };
+  const choice = mockChoiceOf(instruction);
+  return { mode, plan: ops.join("\n"), review, authorized: true, rounds, choice };
 }
 
-function mockAiApply(s: MockState, box: MockBox, plan: string): T.AiApplyResult {
-  const ops = parseMockPlan(plan);
+function mockAiApply(s: MockState, box: MockBox, instruction: string, plan: T.AiPlan | string): T.AiApplyResult {
+  const planText = typeof plan === "string" ? plan : String(plan?.plan || "");
+  const planMeta = typeof plan === "string" ? null : plan;
+  const ops = parseMockPlan(planText);
   if (!ops.length) mockAiError("计划里没有可执行的操作");
   const root = box.folder;
   s.folders[root] = s.folders[root] || [];
   const messages: string[] = [];
   const records: T.MoveRecord[] = [];
+  const createdDirs: string[] = [];
   const policy = policyOf(s);
 
   for (const item of ops) {
     if (item.op === "mkdir") {
       const segs = mockFolderSegments(item.args[0]);
-      ensureMockDirs(s, root, segs, messages, true);
+      ensureMockDirs(s, root, segs, messages, true, createdDirs);
       continue;
     }
     if (item.op === "rename") {
@@ -750,7 +778,7 @@ function mockAiApply(s: MockState, box: MockBox, plan: string): T.AiApplyResult 
     const idx = arr.findIndex((e) => e.name.toLowerCase() === fromName.toLowerCase());
     if (idx < 0) mockAiError(`找不到要移动的文件：${fromName}`);
     if (arr[idx].is_dir) mockAiError(`只能移动文件，不能移动文件夹：${fromName}`);
-    const destDir = ensureMockDirs(s, root, segs, messages, false);
+    const destDir = ensureMockDirs(s, root, segs, messages, false, createdDirs);
     const destArr = s.folders[destDir] || (s.folders[destDir] = []);
     const srcPath = joinPath(root, arr[idx].name);
     const existingIdx = destArr.findIndex((e) => e.name.toLowerCase() === fromName.toLowerCase());
@@ -794,6 +822,7 @@ function mockAiApply(s: MockState, box: MockBox, plan: string): T.AiApplyResult 
     }
   }
 
+  let batchId = "";
   if (records.length) {
     const batch: T.MoveBatch = {
       id: newBatchId(),
@@ -803,12 +832,33 @@ function mockAiApply(s: MockState, box: MockBox, plan: string): T.AiApplyResult 
       items: records,
       undone_at: null,
     };
+    const useful = batch.items.some((i) => i.status === "moved" || i.status === "failed");
     pushBatch(s, batch);
+    if (useful) batchId = batch.id;
   }
+  const now = new Date();
+  const historyId = `h-${now.getTime()}`;
+  const entry: T.AiHistoryEntry = {
+    id: historyId,
+    at: localTimestamp(now),
+    instruction: String(instruction || "").trim().slice(0, 500),
+    mode: validAiMode(planMeta?.mode || s.settings.ai.mode),
+    plan: planText,
+    review: String(planMeta?.review || ""),
+    authorized: planMeta?.authorized ?? true,
+    rounds: Number(planMeta?.rounds) || 1,
+    choice: String(planMeta?.choice || mockChoiceOf(instruction)),
+    messages: [...messages],
+    undoable: true,
+    undone: false,
+    undo_note: "",
+    undo_data: JSON.stringify({ batch_id: batchId, created_dirs: createdDirs, folder: root, box_id: box.id }),
+  };
+  s.aiHistory = [entry, ...(s.aiHistory || [])].slice(0, 100);
   save(s);
   emit("boxes-changed");
   emit("logs-changed");
-  return { messages } satisfies T.AiApplyResult;
+  return { messages, history_id: historyId } satisfies T.AiApplyResult;
 }
 
 export async function mockInvoke(cmd: string, args: Record<string, any>): Promise<any> {
@@ -1013,7 +1063,66 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       const b = s.boxes.find((x) => x.id === args.boxId);
       if (!b) throw new Error("盒子不存在");
       if (!String(b.folder || "").trim()) throw new Error("这个盒子还没有设置文件夹");
-      return mockAiApply(s, b, String(args.plan || ""));
+      return mockAiApply(s, b, String(args.instruction || ""), args.plan);
+    }
+    case "ai_history_list":
+      return (s.aiHistory || []).slice(0, 100);
+    case "ai_history_undo": {
+      const id = String(args.id || "");
+      const entry = (s.aiHistory || []).find((e) => e.id === id);
+      if (!entry) throw new Error("找不到这条记录");
+      if (entry.undone) throw new Error("这条记录已经撤回过了");
+      let data: { batch_id?: string; created_dirs?: string[]; folder?: string; box_id?: string } = {};
+      try {
+        data = JSON.parse(entry.undo_data || "{}");
+      } catch {
+        data = {};
+      }
+      const messages: string[] = [];
+      if (data.batch_id) {
+        const batch = s.batches.find((b) => b.id === data.batch_id);
+        if (!batch) messages.push("移动记录已无法撤销：找不到这条记录");
+        else if (!canUndo(batch)) messages.push("移动记录已无法撤销：这条记录已经撤销过了");
+        else {
+          const res = undoBatchInternal(s, batch);
+          messages.push(`已还原 ${res.restored} 个文件`);
+          for (const sk of res.skipped) messages.push(`跳过 ${sk.path}：${sk.reason}`);
+        }
+      }
+      const box = data.box_id ? s.boxes.find((b) => b.id === data.box_id) : undefined;
+      const folder = String(data.folder || box?.folder || "");
+      if (folder) {
+        const dirs = Array.isArray(data.created_dirs) ? data.created_dirs : [];
+        for (const rel of [...dirs].reverse()) {
+          const full = rel
+            .split("/")
+            .filter(Boolean)
+            .reduce((acc, seg) => joinPath(acc, seg), folder);
+          const arr = arrayForDir(s, full);
+          if (!arr) continue;
+          if (arr.length > 0) {
+            messages.push(`文件夹 ${rel} 非空，保留`);
+            continue;
+          }
+          const parent = dirname(full);
+          const name = basename(full);
+          const parentArr = arrayForDir(s, parent);
+          if (parentArr) {
+            const idx = parentArr.findIndex((e) => e.is_dir && e.name.toLowerCase() === name.toLowerCase());
+            if (idx >= 0) parentArr.splice(idx, 1);
+          }
+          const key = Object.keys(s.folders).find((k) => k.toLowerCase() === full.toLowerCase());
+          if (key) delete s.folders[key];
+          messages.push(`已移除空文件夹：${rel}`);
+        }
+      }
+      const note = messages.length ? messages.join("；") : "已撤回";
+      entry.undone = true;
+      entry.undo_note = note;
+      save(s);
+      emit("boxes-changed");
+      emit("logs-changed");
+      return note;
     }
     case "get_rules":
       return s.rules;

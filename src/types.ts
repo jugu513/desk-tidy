@@ -60,10 +60,29 @@ export interface AiPlan {
   review: string;
   authorized: boolean;
   rounds: number;
+  choice: string;
 }
 
 export interface AiApplyResult {
   messages: string[];
+  history_id: string;
+}
+
+export interface AiHistoryEntry {
+  id: string;
+  at: string;
+  instruction: string;
+  mode: string;
+  plan: string;
+  review: string;
+  authorized: boolean;
+  rounds: number;
+  choice: string;
+  messages: string[];
+  undoable: boolean;
+  undone: boolean;
+  undo_note: string;
+  undo_data: string;
 }
 
 export interface Settings {

@@ -157,6 +157,7 @@ pub struct Store {
     pub boxes: BoxesFile,
     pub rules: ArchiveRules,
     pub moves: MovesFile,
+    pub ai_history: AiHistoryFile,
 }
 
 impl Store {
@@ -186,6 +187,7 @@ impl Store {
         let boxes: BoxesFile = read_json(&data_dir.join("boxes.json")).unwrap_or_default();
         let rules: ArchiveRules = read_json(&data_dir.join("archive.json")).unwrap_or_default();
         let moves: MovesFile = read_json(&data_dir.join("moves.json")).unwrap_or_default();
+        let ai_history: AiHistoryFile = read_json(&data_dir.join("ai-history.json")).unwrap_or_default();
         Store {
             root_dir,
             data_dir,
@@ -193,6 +195,7 @@ impl Store {
             boxes,
             rules: normalize_rules(rules),
             moves,
+            ai_history,
         }
     }
 
@@ -222,6 +225,34 @@ impl Store {
 
     pub fn save_moves_file(&self) -> Result<(), String> {
         write_json(&self.data_dir.join("moves.json"), &self.moves)
+    }
+
+    pub fn save_ai_history_file(&self) -> Result<(), String> {
+        write_json(&self.data_dir.join("ai-history.json"), &self.ai_history)
+    }
+
+    // ---------- AI 操作记录 ----------
+
+    pub fn list_ai_history(&self) -> Vec<AiHistoryEntry> {
+        self.ai_history.entries.clone()
+    }
+
+    pub fn add_ai_history(&mut self, entry: AiHistoryEntry) -> Result<(), String> {
+        self.ai_history.entries.insert(0, entry);
+        self.ai_history.entries.truncate(100);
+        self.save_ai_history_file()
+    }
+
+    pub fn mark_ai_history_undone(&mut self, id: &str, note: &str) -> Result<(), String> {
+        let entry = self
+            .ai_history
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id)
+            .ok_or_else(|| "找不到这条记录".to_string())?;
+        entry.undone = true;
+        entry.undo_note = note.to_string();
+        self.save_ai_history_file()
     }
 
     // ---------- 分区盒子 ----------
@@ -518,8 +549,25 @@ impl Store {
         Ok(batch)
     }
 
+    /// 记录本次会新建的相对文件夹（含多级），用于撤回时清理空目录。
+    fn collect_new_dirs(root: &Path, rel: &str, out: &mut Vec<String>) {
+        let mut cur = root.to_path_buf();
+        let mut rel_so_far = String::new();
+        for seg in rel.split('/').filter(|s| !s.is_empty()) {
+            cur.push(seg);
+            rel_so_far = if rel_so_far.is_empty() {
+                seg.to_string()
+            } else {
+                format!("{rel_so_far}/{seg}")
+            };
+            if !cur.exists() && !out.contains(&rel_so_far) {
+                out.push(rel_so_far.clone());
+            }
+        }
+    }
+
     /// 执行 AI 智能增强给出的 DSL 计划：只作用于指定盒子文件夹内，移动 / 重命名写入移动日志可撤销，mkdir 不产生移动记录。
-    pub fn ai_apply_plan(&mut self, box_id: &str, plan: &str) -> Result<AiApplyResult, String> {
+    pub fn ai_apply_plan(&mut self, box_id: &str, plan: &str) -> Result<AiApplyOutcome, String> {
         let meta = self
             .boxes
             .boxes
@@ -541,6 +589,8 @@ impl Store {
         let now = Local::now();
         let mut messages: Vec<String> = Vec::new();
         let mut items: Vec<MoveRecord> = Vec::new();
+        let mut created_dirs: Vec<String> = Vec::new();
+        let mut batch_id = String::new();
         for op in &ops {
             match op {
                 Op::Mkdir { path } => {
@@ -551,6 +601,7 @@ impl Store {
                         }
                         messages.push(format!("文件夹已存在：{path}"));
                     } else {
+                        Self::collect_new_dirs(&root, path, &mut created_dirs);
                         fs::create_dir_all(&target).map_err(|e| format!("创建文件夹失败：{e}"))?;
                         messages.push(format!("已新建文件夹：{path}"));
                     }
@@ -581,6 +632,7 @@ impl Store {
                     if !src.is_file() {
                         return Err(format!("找不到要移动的文件：{from}"));
                     }
+                    Self::collect_new_dirs(&root, to, &mut created_dirs);
                     let pairs = vec![(src.to_string_lossy().to_string(), dst.to_string_lossy().to_string())];
                     let batch = perform_moves("ai", "AI 智能增强", &pairs, &policy, now);
                     for it in batch.items {
@@ -611,9 +663,18 @@ impl Store {
                 items,
                 undone_at: None,
             };
+            let useful = batch.items.iter().any(|i| i.status == "moved" || i.status == "failed");
+            let id = batch.id.clone();
             self.push_batch(batch)?;
+            if useful {
+                batch_id = id;
+            }
         }
-        Ok(AiApplyResult { messages })
+        Ok(AiApplyOutcome {
+            messages,
+            batch_id,
+            created_dirs,
+        })
     }
 
     /// 把失效快捷方式移到 桌面\_失效快捷方式。只移动桌面和公共桌面上的 .lnk / .url，不删除。
@@ -781,7 +842,7 @@ impl Store {
         if target != self.root_dir && !is_dir_empty(&target) {
             return Err("目标文件夹不是空的，请选一个空文件夹".into());
         }
-        for name in ["boxes.json", "archive.json", "moves.json", "backups"] {
+        for name in ["boxes.json", "archive.json", "moves.json", "ai-history.json", "backups"] {
             move_path(&self.data_dir.join(name), &target.join(name))?;
         }
         self.data_dir = target.clone();
@@ -829,7 +890,7 @@ impl Store {
         {
             let file = fs::File::create(&tmp).map_err(|e| format!("创建备份失败: {e}"))?;
             let mut zw = zip::ZipWriter::new(file);
-            for name in ["boxes.json", "archive.json", "moves.json"] {
+            for name in ["boxes.json", "archive.json", "moves.json", "ai-history.json"] {
                 Self::zip_add_file(&mut zw, name, &self.data_dir.join(name))?;
             }
             let settings_json = self.masked_settings_json()?;
@@ -896,7 +957,7 @@ impl Store {
         {
             let file = fs::File::create(&tmp).map_err(|e| format!("创建导出文件失败: {e}"))?;
             let mut zw = zip::ZipWriter::new(file);
-            for name in ["boxes.json", "archive.json", "moves.json"] {
+            for name in ["boxes.json", "archive.json", "moves.json", "ai-history.json"] {
                 Self::zip_add_file(&mut zw, name, &self.data_dir.join(name))?;
             }
             let settings_json = self.masked_settings_json()?;
@@ -942,7 +1003,10 @@ impl Store {
                 continue;
             };
             let name = enclosed.to_string_lossy().replace('\\', "/");
-            if !matches!(name.as_str(), "boxes.json" | "archive.json" | "moves.json" | "settings.json") {
+            if !matches!(
+                name.as_str(),
+                "boxes.json" | "archive.json" | "moves.json" | "ai-history.json" | "settings.json"
+            ) {
                 continue;
             }
             let mut s = String::new();
@@ -1000,6 +1064,19 @@ impl Store {
                 self.moves.batches.sort_by(|a, b| b.created_at.cmp(&a.created_at));
                 self.moves.batches.truncate(200);
                 self.save_moves_file()?;
+            }
+        }
+        if let Some(raw) = texts.get("ai-history.json") {
+            if let Ok(hf) = serde_json::from_str::<AiHistoryFile>(raw) {
+                for entry in hf.entries {
+                    if entry.id.is_empty() || self.ai_history.entries.iter().any(|x| x.id == entry.id) {
+                        continue;
+                    }
+                    self.ai_history.entries.push(entry);
+                }
+                self.ai_history.entries.sort_by(|a, b| b.at.cmp(&a.at));
+                self.ai_history.entries.truncate(100);
+                self.save_ai_history_file()?;
             }
         }
         if let Some(raw) = texts.get("settings.json") {

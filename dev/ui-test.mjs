@@ -336,6 +336,8 @@ try {
   const plan1 = await page.locator(".ai-plan").textContent();
   check(plan1.includes('mkdir "工作"'), "AI 智能增强生成 mkdir 计划");
   check((await page.locator(".ai-review").textContent()).includes("已授权"), "AI 智能增强显示复核授权");
+  const choice1 = await page.locator(".ai-choice").textContent();
+  check(choice1.includes("AI 判定：新建文件夹并把文件移进去") && choice1.includes("轮"), "AI 智能增强显示策略判定和轮数");
   await page.click(".ai-confirm");
   await page.waitForFunction((k) => {
     const s = JSON.parse(localStorage.getItem(k));
@@ -350,6 +352,7 @@ try {
   await page.waitForFunction(() => (document.querySelector(".ai-plan")?.textContent || "").includes("move"));
   const plan2 = await page.locator(".ai-plan").textContent();
   check(plan2.includes('move "周报.docx" -> "文档"'), "AI 智能增强生成 move 计划");
+  check((await page.locator(".ai-choice").textContent()).includes("AI 判定：按文件类型分类移动到对应子文件夹"), "AI 智能增强判定 tidy 策略");
   await page.click(".ai-confirm");
   await page.waitForFunction((k) => {
     const s = JSON.parse(localStorage.getItem(k));
@@ -363,6 +366,43 @@ try {
   }, KEY);
   check(afterAi.docNames.includes("周报.docx") && !afterAi.boxNames.includes("周报.docx"), "AI 智能增强移动文件到 文档 文件夹");
   check(afterAi.batch.kind === "ai" && afterAi.batch.title.includes("AI 智能增强"), "AI 智能增强写入移动日志");
+
+  // 5.4 AI 操作记录与撤回
+  await page.click('[data-act="ai-enhance"]');
+  await page.waitForSelector(".ai-modal");
+  await page.waitForSelector(".ai-history-item");
+  check((await page.locator(".ai-history-item").count()) === 2, "AI 操作记录显示 2 条");
+  const historyText = await page.locator(".ai-history-list").textContent();
+  check(historyText.includes("可撤回") && historyText.includes("把文件整理到 文档 文件夹"), "操作记录显示指令摘要和可撤回状态");
+  await page.locator(".ai-history-item").first().locator("[data-history-undo]").click();
+  await page.waitForFunction(
+    (k) => {
+      const s = JSON.parse(localStorage.getItem(k));
+      const boxArr = s.folders["C:\\Users\\你\\Desktop\\工作"] || [];
+      return boxArr.some((f) => f.name === "周报.docx") && s.aiHistory[0]?.undone === true;
+    },
+    KEY,
+  );
+  const afterUndoAi = await page.evaluate((k) => {
+    const s = JSON.parse(localStorage.getItem(k));
+    const boxArr = s.folders["C:\\Users\\你\\Desktop\\工作"] || [];
+    return {
+      boxNames: boxArr.map((f) => f.name),
+      docFolder: Object.prototype.hasOwnProperty.call(s.folders, "C:\\Users\\你\\Desktop\\工作\\文档"),
+      batch: s.batches.find((b) => b.kind === "ai"),
+      entry: s.aiHistory[0],
+    };
+  }, KEY);
+  check(afterUndoAi.boxNames.includes("周报.docx") && !afterUndoAi.boxNames.includes("文档"), "AI 撤回：文件还原并清理新建空文件夹");
+  check(!afterUndoAi.docFolder, "AI 撤回：空文件夹从 mock 目录移除");
+  check(!!afterUndoAi.batch.undone_at, "AI 撤回：移动日志标记已撤销");
+  check(afterUndoAi.entry.undone && afterUndoAi.entry.undo_note.includes("已还原"), "AI 撤回：操作记录标记已撤回并写说明");
+  await page.waitForFunction(() => {
+    const first = document.querySelector(".ai-history-item");
+    return !!first && first.textContent.includes("已撤回") && !first.querySelector("[data-history-undo]");
+  });
+  check(true, "AI 操作记录界面显示已撤回");
+  await page.click('.ai-modal [data-v="cancel"]');
 
   // 6. 设置窗口
   const settings = await ctx.newPage();

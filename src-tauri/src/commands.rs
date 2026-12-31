@@ -323,6 +323,21 @@ fn ai_system_prompt(box_name: &str, folder: &str, files: &[FileEntry], total: us
     )
 }
 
+const AI_CHOICES: [(&str, &str); 3] = [
+    ("folder", "新建文件夹并把文件移进去"),
+    ("rename", "重命名文件"),
+    ("tidy", "按文件类型分类移动到对应子文件夹"),
+];
+
+fn ai_choice_label(choice: &str) -> &'static str {
+    match choice {
+        "folder" => "新建文件夹并把文件移进去",
+        "rename" => "重命名文件",
+        "tidy" => "按文件类型分类移动到对应子文件夹",
+        _ => "按文件类型分类移动到对应子文件夹",
+    }
+}
+
 #[tauri::command]
 pub async fn ai_plan_tidy(
     state: State<'_, AppState>,
@@ -350,9 +365,38 @@ pub async fn ai_plan_tidy(
         let system = ai_system_prompt(&meta.name, &meta.folder, &dto.files, dto.count);
         (ai, system)
     };
-    tauri::async_runtime::spawn_blocking(move || crate::ai::run_plan(&ai, &system, &instruction))
-        .await
-        .map_err(|e| format!("AI 智能增强执行失败：{e}"))?
+    tauri::async_runtime::spawn_blocking(move || -> Result<AiPlan, String> {
+        let question = format!("用户整理指令：{instruction}\n请判断这条指令最符合哪种整理策略：");
+        let (choice, _) = crate::ai::run_choose(&ai, &question, &AI_CHOICES)?;
+        let label = ai_choice_label(&choice);
+        let system2 = format!(
+            "{system}\n\n本次只采用 {choice} 策略（{label}），只生成该策略对应的操作，不要混用其他策略。\n"
+        );
+        let validate = |p: &AiPlan| -> Result<(), String> {
+            let ops = crate::dsl::parse_plan(&p.plan)?;
+            if ops.is_empty() {
+                return Err("计划里没有可执行的操作".into());
+            }
+            Ok(())
+        };
+        let mut plan = crate::ai::run_plan_checked(&ai, &system2, &instruction, validate)?;
+        plan.choice = choice;
+        Ok(plan)
+    })
+    .await
+    .map_err(|e| format!("AI 智能增强执行失败：{e}"))?
+}
+
+#[derive(Default, serde::Deserialize)]
+struct AiUndoData {
+    #[serde(default)]
+    batch_id: String,
+    #[serde(default)]
+    created_dirs: Vec<String>,
+    #[serde(default)]
+    folder: String,
+    #[serde(default)]
+    box_id: String,
 }
 
 #[tauri::command]
@@ -360,14 +404,116 @@ pub fn ai_apply_tidy(
     app: AppHandle,
     state: State<'_, AppState>,
     box_id: String,
-    plan: String,
+    instruction: String,
+    plan: AiPlan,
 ) -> Result<AiApplyResult, String> {
+    let plan_text = plan.plan.trim().to_string();
+    if plan_text.is_empty() {
+        return Err("计划里没有可执行的操作".into());
+    }
+    let history_id = format!("h-{}", Local::now().timestamp_millis());
     let result = {
         let mut store = lock_store(&state)?;
-        store.ai_apply_plan(&box_id, &plan)?
+        let meta = store.get_box_meta(&box_id).ok_or_else(|| "盒子不存在".to_string())?;
+        let outcome = store.ai_apply_plan(&box_id, &plan_text)?;
+        let undo_data = serde_json::json!({
+            "batch_id": outcome.batch_id,
+            "created_dirs": outcome.created_dirs,
+            "folder": meta.folder,
+            "box_id": box_id,
+        })
+        .to_string();
+        let entry = AiHistoryEntry {
+            id: history_id.clone(),
+            at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            instruction: instruction.trim().chars().take(500).collect(),
+            mode: crate::ai::valid_mode(&plan.mode),
+            plan: plan_text,
+            review: plan.review,
+            authorized: plan.authorized,
+            rounds: plan.rounds,
+            choice: plan.choice,
+            messages: outcome.messages.clone(),
+            undoable: true,
+            undone: false,
+            undo_note: String::new(),
+            undo_data,
+        };
+        store.add_ai_history(entry)?;
+        AiApplyResult {
+            messages: outcome.messages,
+            history_id: history_id.clone(),
+        }
     };
     emit_changed(&app, &["boxes-changed", "logs-changed"]);
     Ok(result)
+}
+
+#[tauri::command]
+pub fn ai_history_list(state: State<'_, AppState>) -> Result<Vec<AiHistoryEntry>, String> {
+    let store = lock_store(&state)?;
+    Ok(store.list_ai_history())
+}
+
+#[tauri::command]
+pub fn ai_history_undo(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let note = {
+        let mut store = lock_store(&state)?;
+        let entry = store
+            .list_ai_history()
+            .into_iter()
+            .find(|e| e.id == id)
+            .ok_or_else(|| "找不到这条记录".to_string())?;
+        if entry.undone {
+            return Err("这条记录已经撤回过了".into());
+        }
+        let data: AiUndoData = serde_json::from_str(&entry.undo_data).unwrap_or_default();
+        let mut messages: Vec<String> = Vec::new();
+        if !data.batch_id.is_empty() {
+            match store.undo_batch(&data.batch_id) {
+                Ok(res) => {
+                    messages.push(format!("已还原 {} 个文件", res.restored));
+                    for s in res.skipped {
+                        messages.push(format!("跳过 {}：{}", s.path, s.reason));
+                    }
+                }
+                Err(e) => messages.push(format!("移动记录已无法撤销：{e}")),
+            }
+        }
+        let folder = if !data.folder.trim().is_empty() {
+            data.folder.clone()
+        } else if !data.box_id.is_empty() {
+            store.get_box_meta(&data.box_id).map(|b| b.folder).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if !folder.trim().is_empty() {
+            let root = PathBuf::from(&folder);
+            for rel in data.created_dirs.iter().rev() {
+                let p = crate::dsl::join_rel(&root, rel);
+                if !p.is_dir() {
+                    continue;
+                }
+                match std::fs::remove_dir(&p) {
+                    Ok(()) => messages.push(format!("已移除空文件夹：{rel}")),
+                    Err(_) => {
+                        if p.exists() {
+                            messages.push(format!("文件夹 {rel} 非空，保留"));
+                        }
+                    }
+                }
+            }
+        }
+        let note = if messages.is_empty() {
+            "已撤回".to_string()
+        } else {
+            messages.join("；")
+        };
+        store.mark_ai_history_undone(&id, &note)?;
+        note
+    };
+    emit_changed(&app, &["boxes-changed", "logs-changed"]);
+    Ok(note)
 }
 
 /// 后台线程每 30 秒调一次：开启自动归档、到点且当天没执行过，就按当前规则归档一批。

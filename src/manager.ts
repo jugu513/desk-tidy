@@ -2,7 +2,7 @@ import { api, onEvent } from "./api";
 import { APP_NAME, APP_VERSION } from "./config";
 import { isTauri } from "./env";
 import { applyAppTheme, BOX_COLORS } from "./theme";
-import type { AiPlan, ArchiveItem, ArchivePreview, ArchiveRules, BoxDto, BrokenShortcut, MoveBatch, Settings, UndoResult } from "./types";
+import type { AiHistoryEntry, AiPlan, ArchiveItem, ArchivePreview, ArchiveRules, BoxDto, BrokenShortcut, MoveBatch, Settings, UndoResult } from "./types";
 import { $, basename, escapeHtml, formatDateTime, formatRelative, iconSvg, modalAlert, modalConfirm, toast } from "./ui";
 import { windowReady } from "./win";
 
@@ -189,6 +189,24 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     return "标准（生成后复核一轮）";
   }
 
+  function aiModeShort(mode: string | undefined): string {
+    if (mode === "fast") return "快速";
+    if (mode === "precise") return "精准";
+    return "标准";
+  }
+
+  function aiChoiceLabel(choice: string | undefined): string {
+    if (choice === "folder") return "新建文件夹并把文件移进去";
+    if (choice === "rename") return "重命名文件";
+    if (choice === "tidy") return "按文件类型分类移动到对应子文件夹";
+    return "智能整理";
+  }
+
+  function clipText(text: string, max: number): string {
+    const t = String(text || "").replace(/\s+/g, " ").trim();
+    return t.length > max ? `${t.slice(0, max)}…` : t;
+  }
+
   function openAiEnhanceDialog(): void {
     const ai = settings?.ai || { enabled: true, mode: "standard", base_url: "", model: "", api_key: "" };
     const enabled = ai.enabled !== false;
@@ -211,8 +229,13 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         <p class="ai-mode">当前模式：${escapeHtml(aiModeLabel(ai.mode))}</p>
         <div class="ai-err ${enabled ? "hidden" : ""}">${enabled ? "" : "AI 智能增强未开启，请到 设置 → AI 智能增强 打开"}</div>
         <div class="ai-result hidden">
+          <div class="ai-choice"></div>
           <div class="ai-section"><b>计划</b><pre class="ai-plan"></pre></div>
           <div class="ai-section"><b>复核</b><div class="ai-review"></div></div>
+        </div>
+        <div class="ai-history">
+          <div class="ai-history-head"><b>操作记录</b><span class="muted-line">最近 10 条，可撤回</span></div>
+          <div class="ai-history-list"><div class="muted-line">加载中…</div></div>
         </div>
         <div class="modal-actions">
           <button class="btn" data-v="cancel">取消</button>
@@ -225,11 +248,14 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     const input = wrap.querySelector(".ai-input") as HTMLInputElement;
     const errEl = wrap.querySelector(".ai-err") as HTMLElement;
     const resultEl = wrap.querySelector(".ai-result") as HTMLElement;
+    const choiceEl = wrap.querySelector(".ai-choice") as HTMLElement;
     const planEl = wrap.querySelector(".ai-plan") as HTMLElement;
     const reviewEl = wrap.querySelector(".ai-review") as HTMLElement;
+    const historyListEl = wrap.querySelector(".ai-history-list") as HTMLElement;
     const genBtn = wrap.querySelector(".ai-generate") as HTMLButtonElement;
     const confirmBtn = wrap.querySelector(".ai-confirm") as HTMLButtonElement;
     let current: AiPlan | null = null;
+    let history: AiHistoryEntry[] = [];
     const close = () => wrap.remove();
     const showErr = (msg: string) => {
       errEl.textContent = msg;
@@ -239,6 +265,38 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       errEl.textContent = "";
       errEl.classList.add("hidden");
     };
+    function renderHistory(): void {
+      const list = history.slice(0, 10);
+      historyListEl.innerHTML = list.length
+        ? list
+            .map((e) => {
+              const msg = (e.messages || []).join("；") || "没有消息";
+              const note = e.undone && e.undo_note ? `（${e.undo_note}）` : "";
+              const statusText = e.undone ? "已撤回" : e.undoable ? "可撤回" : "不可撤回";
+              return `<div class="ai-history-item" data-history-id="${escapeHtml(e.id)}">
+                <div class="ai-history-main">
+                  <div class="ai-history-meta">
+                    <span class="ai-history-time">${escapeHtml(e.at || "")}</span>
+                    <span class="pill muted">${escapeHtml(aiModeShort(e.mode))}</span>
+                    <span class="pill ${e.undone ? "muted" : ""}">${statusText}</span>
+                  </div>
+                  <div class="ai-history-ins">${escapeHtml(clipText(e.instruction || "（无指令）", 40))}</div>
+                  <div class="ai-history-msg">${escapeHtml(clipText(msg + note, 72))}</div>
+                </div>
+                ${!e.undone && e.undoable ? `<button type="button" class="btn btn-sm" data-history-undo="${escapeHtml(e.id)}">撤回</button>` : ""}
+              </div>`;
+            })
+            .join("")
+        : `<div class="muted-line">还没有操作记录</div>`;
+    }
+    async function refreshHistory(): Promise<void> {
+      try {
+        history = await api.aiHistoryList();
+      } catch {
+        history = [];
+      }
+      renderHistory();
+    }
     const submitPlan = () => {
       if (!enabled) {
         showErr("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
@@ -262,6 +320,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         .then((plan) => {
           current = plan;
           resultEl.classList.remove("hidden");
+          choiceEl.textContent = `AI 判定：${aiChoiceLabel(plan.choice)} · 共 ${plan.rounds} 轮`;
           planEl.textContent = plan.plan || "（没有可执行的操作）";
           reviewEl.textContent = `${plan.authorized ? "已授权" : "待确认"} · ${plan.review}`;
           confirmBtn.disabled = !plan.plan.trim();
@@ -278,15 +337,17 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       if (!current || !current.plan.trim()) return;
       const boxId = boxSel?.value || "";
       if (!boxId) return;
+      const instruction = input.value.trim();
       clearErr();
       confirmBtn.disabled = true;
       confirmBtn.textContent = "执行中…";
       void api
-        .aiApplyTidy(boxId, current.plan)
+        .aiApplyTidy(boxId, instruction, current)
         .then(async (res) => {
-          close();
           await refreshBoxes();
           await refreshBatches();
+          await refreshHistory();
+          close();
           toast(res.messages.length ? res.messages.join("；") : "已执行");
         })
         .catch((err) => {
@@ -299,6 +360,25 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       const t = e.target as HTMLElement;
       if (t === wrap) {
         close();
+        return;
+      }
+      const undoBtn = t.closest("[data-history-undo]") as HTMLButtonElement | null;
+      if (undoBtn) {
+        const hid = undoBtn.dataset.historyUndo || "";
+        if (!hid) return;
+        undoBtn.disabled = true;
+        void api
+          .aiHistoryUndo(hid)
+          .then(async (msg) => {
+            await refreshBoxes();
+            await refreshBatches();
+            await refreshHistory();
+            toast(msg || "已撤回");
+          })
+          .catch((err) => {
+            undoBtn.disabled = false;
+            toast(String(err));
+          });
         return;
       }
       const ex = t.closest("[data-example]") as HTMLElement | null;
@@ -324,6 +404,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         submitPlan();
       }
     });
+    void refreshHistory();
     setTimeout(() => input?.focus(), 30);
   }
 

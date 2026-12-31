@@ -89,11 +89,62 @@ pub struct AiPlan {
     pub review: String,
     pub authorized: bool,
     pub rounds: u32,
+    #[serde(default)]
+    pub choice: String,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AiApplyResult {
     pub messages: Vec<String>,
+    #[serde(default)]
+    pub history_id: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AiApplyOutcome {
+    pub messages: Vec<String>,
+    pub batch_id: String,
+    pub created_dirs: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct AiHistoryEntry {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub at: String,
+    #[serde(default)]
+    pub instruction: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub plan: String,
+    #[serde(default)]
+    pub review: String,
+    #[serde(default)]
+    pub authorized: bool,
+    #[serde(default)]
+    pub rounds: u32,
+    #[serde(default)]
+    pub choice: String,
+    #[serde(default)]
+    pub messages: Vec<String>,
+    #[serde(default)]
+    pub undoable: bool,
+    #[serde(default)]
+    pub undone: bool,
+    #[serde(default)]
+    pub undo_note: String,
+    #[serde(default)]
+    pub undo_data: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct AiHistoryFile {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub entries: Vec<AiHistoryEntry>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

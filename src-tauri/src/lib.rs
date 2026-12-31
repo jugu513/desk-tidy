@@ -105,6 +105,8 @@ pub fn run() {
             commands::execute_archive,
             commands::ai_plan_tidy,
             commands::ai_apply_tidy,
+            commands::ai_history_list,
+            commands::ai_history_undo,
             commands::list_batches,
             commands::undo_batch,
             commands::undo_last,

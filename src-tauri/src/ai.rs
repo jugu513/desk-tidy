@@ -164,22 +164,170 @@ fn is_approved(text: &str) -> bool {
     lower.starts_with("approved") || lower.starts_with("ok")
 }
 
-/// 生成计划并按模式复核：快速=一轮完成；标准=生成后复核一轮；精准=最多 3 轮复核直到通过。
-pub fn plan_with<F>(ai: &AiSettings, system: &str, user: &str, call: F) -> Result<AiPlan, String>
+/// 清理选项输出：去围栏、取首行、去空白和引号标点。
+fn clean_choice(raw: &str) -> String {
+    let mut first = "";
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("```") {
+            continue;
+        }
+        first = t;
+        break;
+    }
+    first
+        .trim_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '`' | '*' | '#' | '>' | '_' | '~' | '-' | '+' | '"' | '\'' | '“' | '”' | '‘' | '’'
+                        | '「' | '」' | '『' | '』' | '(' | ')' | '（' | '）' | '[' | ']' | '【' | '】'
+                        | '。' | '，' | ',' | '.' | ';' | '；' | ':' | '：' | '!' | '！' | '?' | '？'
+                        | '、'
+                )
+        })
+        .to_string()
+}
+
+fn choose_attempts(mode: &str) -> u32 {
+    match mode {
+        "fast" => 2,
+        "precise" => 5,
+        _ => 3,
+    }
+}
+
+fn plan_attempts(mode: &str) -> u32 {
+    match mode {
+        "fast" => 2,
+        "precise" => 4,
+        _ => 3,
+    }
+}
+
+/// 严格选择：只能从给定选项里选一个，只输出选项代号本身；不合法就带反馈继续轮询。
+pub fn choose_with<F>(
+    ai: &AiSettings,
+    question: &str,
+    options: &[(&str, &str)],
+    call: F,
+) -> Result<(String, u32), String>
 where
     F: Fn(&str, &str) -> Result<String, String>,
 {
     if !ai.enabled {
         return Err(DISABLED_MSG.into());
     }
+    if options.is_empty() {
+        return Err("AI 智能增强没有可选项".into());
+    }
+    let mode = valid_mode(&ai.mode);
+    let max_attempts = choose_attempts(&mode);
+    let list_text = options
+        .iter()
+        .map(|(k, d)| format!("- {k}：{d}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let keys = options.iter().map(|(k, _)| *k).collect::<Vec<_>>().join("、");
+    let system = format!(
+        "你是一个严格的选择器。只能从给定选项里选一个，只输出选项代号本身，不要解释、标点或 Markdown。\n可选选项：\n{list_text}\n只输出一个选项代号："
+    );
+    let mut cur_user = question.to_string();
+    for attempt in 1..=max_attempts {
+        let raw = call(&system, &cur_user)?;
+        let cleaned = clean_choice(&raw);
+        for (key, desc) in options {
+            if cleaned.eq_ignore_ascii_case(key) || cleaned == desc.trim() {
+                return Ok(((*key).to_string(), attempt));
+            }
+        }
+        cur_user = format!(
+            "{question}\n\n上次输出不合要求，只能输出以下代号之一：{keys}。\n上次输出：{cleaned}\n请只输出一个代号："
+        );
+    }
+    Err(format!(
+        "AI 智能增强没有按要求输出选项（只能选：{keys}），请重试或换精准模式"
+    ))
+}
+
+pub fn run_choose(
+    ai: &AiSettings,
+    question: &str,
+    options: &[(&str, &str)],
+) -> Result<(String, u32), String> {
+    choose_with(ai, question, options, |s, u| chat(ai, s, u))
+}
+
+/// 生成计划并按模式复核：快速=一轮完成；标准=生成后复核一轮；精准=最多 3 轮复核直到通过。
+pub fn plan_with<F>(ai: &AiSettings, system: &str, user: &str, call: F) -> Result<AiPlan, String>
+where
+    F: Fn(&str, &str) -> Result<String, String>,
+{
+    plan_with_validate(ai, system, user, |_| Ok(()), call)
+}
+
+/// 带校验的生成计划：生成阶段不合法会带错误反馈轮询重试，复核修正后的计划也会校验。
+pub fn plan_with_validate<F, V>(
+    ai: &AiSettings,
+    system: &str,
+    user: &str,
+    validate: V,
+    call: F,
+) -> Result<AiPlan, String>
+where
+    F: Fn(&str, &str) -> Result<String, String>,
+    V: Fn(&AiPlan) -> Result<(), String>,
+{
+    if !ai.enabled {
+        return Err(DISABLED_MSG.into());
+    }
     let mode = valid_mode(&ai.mode);
     let mut rounds = 0u32;
-    let raw = call(system, user)?;
-    rounds += 1;
-    let mut plan = clean_plan(&raw);
-    if plan.is_empty() {
-        return Err("AI 智能增强没有给出可执行的操作，请换个说法再试".into());
+    let max_gen = plan_attempts(&mode);
+    let mut cur_user = user.to_string();
+    let mut last_err = String::new();
+    let mut chosen: Option<String> = None;
+    for _ in 0..max_gen {
+        let raw = call(system, &cur_user)?;
+        rounds += 1;
+        let cleaned = clean_plan(&raw);
+        if cleaned.is_empty() {
+            last_err = "AI 智能增强没有给出可执行的操作".into();
+            cur_user = format!(
+                "{user}\n\n上次输出为空或没有可执行的操作。请只输出 DSL 操作（mkdir / rename / move），每行一个操作，不要解释，不要 Markdown 代码围栏。"
+            );
+            continue;
+        }
+        let candidate = AiPlan {
+            mode: mode.clone(),
+            plan: cleaned.clone(),
+            review: String::new(),
+            authorized: false,
+            rounds,
+            choice: String::new(),
+        };
+        match validate(&candidate) {
+            Ok(()) => {
+                chosen = Some(cleaned);
+                break;
+            }
+            Err(e) => {
+                last_err = e;
+                cur_user = format!(
+                    "{user}\n\n上次输出有问题：{last_err}。请修正后只输出合法的 DSL 操作（mkdir / rename / move），每行一个操作，不要解释，不要 Markdown 代码围栏。"
+                );
+            }
+        }
     }
+    let mut plan = match chosen {
+        Some(p) => p,
+        None => {
+            if last_err.starts_with("AI 智能增强没有") {
+                return Err(format!("{last_err}，请换个说法再试"));
+            }
+            return Err(format!("AI 智能增强生成的计划不合法：{last_err}，请换个说法再试"));
+        }
+    };
     if mode == "fast" {
         return Ok(AiPlan {
             mode,
@@ -187,6 +335,7 @@ where
             review: "快速模式：直接生成，未做复核".into(),
             authorized: true,
             rounds,
+            choice: String::new(),
         });
     }
     let max_reviews = if mode == "precise" { 3 } else { 1 };
@@ -205,8 +354,26 @@ where
         }
         let revised = clean_plan(&text);
         if !revised.is_empty() {
-            plan = revised;
-            review = if text.is_empty() { "复核已修正计划，待确认".into() } else { text };
+            let candidate = AiPlan {
+                mode: mode.clone(),
+                plan: revised.clone(),
+                review: String::new(),
+                authorized: false,
+                rounds,
+                choice: String::new(),
+            };
+            match validate(&candidate) {
+                Ok(()) => {
+                    plan = revised;
+                    review = if text.is_empty() { "复核已修正计划，待确认".into() } else { text };
+                }
+                Err(e) => {
+                    review = format!(
+                        "{}（复核给出的修改不合法：{e}，已保留原计划）",
+                        if text.is_empty() { "复核未通过，请检查计划" } else { text.as_str() }
+                    );
+                }
+            }
         } else {
             review = if text.is_empty() { "复核未通过，请检查计划".into() } else { text };
         }
@@ -220,11 +387,24 @@ where
         review,
         authorized,
         rounds,
+        choice: String::new(),
     })
 }
 
 pub fn run_plan(ai: &AiSettings, system: &str, user: &str) -> Result<AiPlan, String> {
     plan_with(ai, system, user, |s, u| chat(ai, s, u))
+}
+
+pub fn run_plan_checked<V>(
+    ai: &AiSettings,
+    system: &str,
+    user: &str,
+    validate: V,
+) -> Result<AiPlan, String>
+where
+    V: Fn(&AiPlan) -> Result<(), String>,
+{
+    plan_with_validate(ai, system, user, validate, |s, u| chat(ai, s, u))
 }
 
 #[cfg(test)]
@@ -392,5 +572,184 @@ mod tests {
         assert!(err.contains("AI 智能增强未开启"));
         let err2 = plan_with(&ai, "s", "u", |_, _| Ok("mkdir \"x\"".into())).unwrap_err();
         assert_eq!(err2, DISABLED_MSG);
+    }
+
+    #[test]
+    fn choose_matches_key_and_chinese_description() {
+        let ai = AiSettings::default();
+        let opts = [
+            ("folder", "新建文件夹并把文件移进去"),
+            ("rename", "重命名文件"),
+            ("tidy", "按文件类型分类移动到对应子文件夹"),
+        ];
+        let (k, n) = choose_with(&ai, "问题", &opts, |_, _| Ok("```\nfolder\n```".into())).unwrap();
+        assert_eq!(k, "folder");
+        assert_eq!(n, 1);
+        let (k, n) = choose_with(&ai, "问题", &opts, |_, _| Ok("新建文件夹并把文件移进去".into())).unwrap();
+        assert_eq!(k, "folder");
+        assert_eq!(n, 1);
+        let (k, n) = choose_with(&ai, "问题", &opts, |_, _| Ok("重命名文件。".into())).unwrap();
+        assert_eq!(k, "rename");
+        assert_eq!(n, 1);
+        let (k, _) = choose_with(&ai, "问题", &opts, |_, _| Ok("**TIDY**".into())).unwrap();
+        assert_eq!(k, "tidy");
+    }
+
+    #[test]
+    fn choose_retries_with_feedback() {
+        let ai = AiSettings::default();
+        let opts = [("folder", "新建文件夹并把文件移进去"), ("tidy", "按文件类型分类移动到对应子文件夹")];
+        let calls = RefCell::new(0u32);
+        let (k, n) = choose_with(&ai, "整理一下", &opts, |sys, user| {
+            let c = {
+                let mut x = calls.borrow_mut();
+                *x += 1;
+                *x
+            };
+            assert!(sys.contains("只能从给定选项里选一个，只输出选项代号本身，不要解释、标点或 Markdown"));
+            assert!(sys.contains("- folder：新建文件夹并把文件移进去"));
+            if c == 1 {
+                assert!(!user.contains("上次输出不合要求"));
+                Ok("我觉得是文件夹".into())
+            } else {
+                assert!(user.contains("上次输出不合要求，只能输出以下代号之一：folder、tidy"));
+                Ok("tidy".into())
+            }
+        })
+        .unwrap();
+        assert_eq!(k, "tidy");
+        assert_eq!(n, 2);
+        assert_eq!(*calls.borrow(), 2);
+    }
+
+    #[test]
+    fn choose_max_attempts_follow_mode() {
+        for (mode, max) in [("fast", 2u32), ("standard", 3u32), ("precise", 5u32)] {
+            let mut ai = AiSettings::default();
+            ai.mode = mode.into();
+            let calls = RefCell::new(0u32);
+            let opts = [("folder", "新建文件夹并把文件移进去"), ("tidy", "按文件类型分类移动到对应子文件夹")];
+            let err = choose_with(&ai, "整理", &opts, |_, _| {
+                *calls.borrow_mut() += 1;
+                Ok("不知道".into())
+            })
+            .unwrap_err();
+            assert_eq!(*calls.borrow(), max, "{mode}");
+            assert!(err.contains("AI 智能增强没有按要求输出选项"), "{err}");
+            assert!(err.contains("folder、tidy"), "{err}");
+        }
+    }
+
+    #[test]
+    fn plan_with_validate_retries_parse_failures() {
+        let mut ai = AiSettings::default();
+        ai.mode = "fast".into();
+        let calls = RefCell::new(0u32);
+        let validate = |p: &AiPlan| -> Result<(), String> {
+            let ops = crate::dsl::parse_plan(&p.plan)?;
+            if ops.is_empty() {
+                return Err("计划里没有可执行的操作".into());
+            }
+            Ok(())
+        };
+        let plan = plan_with_validate(&ai, "sys", "需求", validate, |_, user| {
+            let c = {
+                let mut x = calls.borrow_mut();
+                *x += 1;
+                *x
+            };
+            if c == 1 {
+                assert!(!user.contains("上次输出有问题"));
+                Ok("badop \"x\"".into())
+            } else {
+                assert!(user.contains("上次输出有问题"));
+                assert!(user.contains("不支持的操作"));
+                Ok("mkdir \"工作\"".into())
+            }
+        })
+        .unwrap();
+        assert_eq!(*calls.borrow(), 2);
+        assert_eq!(plan.rounds, 2);
+        assert_eq!(plan.plan, "mkdir \"工作\"");
+        assert!(plan.authorized);
+    }
+
+    #[test]
+    fn plan_with_validate_retries_empty_output() {
+        let mut ai = AiSettings::default();
+        ai.mode = "standard".into();
+        let calls = RefCell::new(0u32);
+        let plan = plan_with_validate(&ai, "sys", "需求", |_| Ok(()), |_, user| {
+            let c = {
+                let mut x = calls.borrow_mut();
+                *x += 1;
+                *x
+            };
+            if c == 1 {
+                Ok("```\n解释文字\n```".into())
+            } else if c == 2 {
+                assert!(user.contains("上次输出为空或没有可执行的操作"));
+                Ok("mkdir \"工作\"".into())
+            } else {
+                Ok("授权\n可以执行".into())
+            }
+        })
+        .unwrap();
+        assert_eq!(plan.rounds, 3);
+        assert_eq!(plan.plan, "mkdir \"工作\"");
+        assert!(plan.authorized);
+    }
+
+    #[test]
+    fn plan_with_validate_generation_attempts_follow_mode() {
+        for (mode, max) in [("fast", 2u32), ("standard", 3u32), ("precise", 4u32)] {
+            let mut ai = AiSettings::default();
+            ai.mode = mode.into();
+            let calls = RefCell::new(0u32);
+            let err = plan_with_validate(
+                &ai,
+                "sys",
+                "需求",
+                |_| Err("参数不合法".into()),
+                |_, _| {
+                    *calls.borrow_mut() += 1;
+                    Ok("mkdir \"工作\"".into())
+                },
+            )
+            .unwrap_err();
+            assert_eq!(*calls.borrow(), max, "{mode}");
+            assert!(err.contains("计划不合法"), "{err}");
+            assert!(err.contains("参数不合法"), "{err}");
+        }
+    }
+
+    #[test]
+    fn plan_with_validate_rejects_invalid_revision_and_keeps_original() {
+        let mut ai = AiSettings::default();
+        ai.mode = "standard".into();
+        let calls = RefCell::new(0u32);
+        let validate = |p: &AiPlan| -> Result<(), String> {
+            if p.plan.contains("mkdir") {
+                Ok(())
+            } else {
+                Err("缺少可执行操作".into())
+            }
+        };
+        let plan = plan_with_validate(&ai, "sys", "需求", validate, |_, _| {
+            let c = {
+                let mut x = calls.borrow_mut();
+                *x += 1;
+                *x
+            };
+            if c == 1 {
+                Ok("mkdir \"工作\"".into())
+            } else {
+                Ok("rename \"a\" -> \"b\"".into())
+            }
+        })
+        .unwrap();
+        assert_eq!(plan.plan, "mkdir \"工作\"");
+        assert!(!plan.authorized);
+        assert!(plan.review.contains("已保留原计划"));
     }
 }

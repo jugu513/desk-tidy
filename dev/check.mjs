@@ -128,6 +128,13 @@ check(dslRs.includes("mkdir") && dslRs.includes("rename") && dslRs.includes("mov
 check(libRs.includes("mod ai;") && libRs.includes("mod dsl;"), "lib.rs 注册 ai / dsl 模块");
 check(read("src/mock.ts").includes('case "ai_plan_tidy"') && read("src/mock.ts").includes('case "ai_apply_tidy"'), "mock 提供 AI 智能增强接口");
 check(read("src/manager.ts").includes('data-act="ai-enhance"') && read("src/settings.ts").includes('data-tab="ai"'), "前端有 AI 智能增强入口和设置页");
+check(aiRs.includes("choose_with") && aiRs.includes("plan_with_validate") && aiRs.includes("run_choose") && aiRs.includes("run_plan_checked"), "AI 智能增强有严格策略选择与校验轮询");
+check(read("src-tauri/src/commands.rs").includes("ai_history_list") && read("src-tauri/src/commands.rs").includes("ai_history_undo"), "命令提供操作记录与撤回");
+check(read("src-tauri/src/store.rs").includes("ai-history.json") && read("src-tauri/src/store.rs").includes("mark_ai_history_undone"), "Store 持久化 ai-history.json");
+check(read("src/mock.ts").includes('case "ai_history_list"') && read("src/mock.ts").includes('case "ai_history_undo"'), "mock 提供操作记录与撤回");
+check(read("src/manager.ts").includes("aiHistoryList") && read("src/manager.ts").includes("aiHistoryUndo") && read("src/manager.ts").includes("操作记录"), "前端有操作记录区与撤回");
+check(readme.includes("留痕") && readme.includes("撤回") && readme.includes("操作记录") && readme.includes("ai-history.json"), "README 写清操作留痕、撤回与操作记录");
+check(faq.includes("操作记录") && faq.includes("撤回") && faq.includes("轮询"), "FAQ 写清操作记录撤回与轮询重试");
 
 // 安全口径：不提供删除文件
 const managerTs = read("src/manager.ts");

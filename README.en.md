@@ -1,6 +1,20 @@
+<div align="center">
+
 # DeskTidy
 
-Tidy up a messy Windows desktop with rules, and undo any move. Portable exe, no installer. Moves files only, never deletes them.
+**Tidy up a messy Windows desktop with rules, and undo any move.**
+
+Portable exe, no installer. Moves files only, never deletes them.
+
+[![Latest Release](https://img.shields.io/github/v/release/jugu513/desk-tidy?style=flat-square&label=Latest%20Release)](https://github.com/jugu513/desk-tidy/releases)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-blue?style=flat-square)](https://github.com/jugu513/desk-tidy)
+[![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](https://github.com/jugu513/desk-tidy/blob/main/LICENSE)
+
+[Download](#download) · [Features](#features) · [Preview](#preview) · [How](#how) · [Data](#data) · [FAQ](#faq) · [License](#license)
+
+</div>
+
+## Preview
 
 ![Manager](docs/screenshots/01-manager.png)
 
@@ -8,32 +22,38 @@ Tidy up a messy Windows desktop with rules, and undo any move. Portable exe, no 
 
 ![Desktop box](docs/screenshots/03-box.png)
 
+![Settings and data](docs/screenshots/04-settings-data.png)
+
 ## Download
 
 | Version | File | How |
 |---|---|---|
 | Latest | [DeskTidy_0.1.0_win64_portable.zip](https://github.com/jugu513/desk-tidy/releases/latest/download/DeskTidy_0.1.0_win64_portable.zip) | Unzip, double-click `DeskTidy.exe` |
 
+> [!TIP]
+> Verify the SHA256 after downloading: `ef313a4c8ce6158a1b63bd515445cc81bf4668293d68639f9d0a487ce06bb940  DeskTidy_0.1.0_win64_portable.zip` (also in `SHA256SUMS.txt`).
+
 Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most Windows 10).
+
+> [!NOTE]
+> Moves files only, never deletes them. Moves and AI 智能增强 runs are logged, and every batch or operation can be undone.
 
 ## Features
 
-- Desktop boxes: borderless, semi-transparent, rounded zones you can drag, resize, pin, lock and hide; position, size, opacity and color are remembered
-- A locked box cannot be dragged, but you can still drop files onto it; toggle it from the right-click menu
-- Each box lists the files in its folder with a count; refresh or open the folder, double-click a file to open it; deleting a box keeps the files
-- Drop desktop files onto a box to move them into its folder; confirmation is on by default, every move is logged and can be undone
-- One-click archive: sort by extension (documents, images, archives, installers, media, other) and by modified time (30 days by default); category names and target folders are editable
-- Extra conditions per category: filename keywords, regex (invalid regex is treated as no match), size range in MB, older than N days; extra source folders such as Downloads can be added (empty by default)
-- Preview before archiving: lists source, category and destination, and lets you untick items
-- Name clash policy: keep both (default, adds `(1)(2)`), skip, or overwrite the target; overwrite is clearly marked in the preview and confirmation, and applies to both archiving and dropping into a box
-- Move log: undo the last batch or any batch; files go back to where they were, occupied originals are skipped and reported
-- AI 智能增强: pick a box on the Boxes page and describe the tidy-up (for example "把文件整理到 文档 文件夹"); it generates a DSL plan (new folders, rename, move into subfolders), reviews it and reports whether it is authorized, and only runs after you confirm. Three modes: fast (one pass), standard (generate + one review, default), precise (up to three review rounds until approved). The built-in free model (讯飞星火 lite) is shared with 北风 and 微信读书个人版; you can also use your own OpenAI-compatible endpoint, model and key. Text only, no images. Only touches files inside the selected box folder; moves and renames go to the move log and can be undone, nothing is deleted
-- Broken shortcut check: scans desktop and public desktop `.lnk` / `.url` files, lists shortcuts whose target no longer exists, and moves them to the `_失效快捷方式` folder on the desktop; logged and undoable, never deleted
-- Optional daily auto archive: off by default, set a time (21:00 by default); once a day when the time is reached it archives with the current rules and logs the batch
-- Only touches files on the desktop, public desktop and folders you add, including `.lnk` / `.url` shortcuts; skips `desktop.ini` and folders
-- Tray menu: show / hide all boxes, manager, archive, settings, quit
-- Global hotkey `Ctrl+Alt+D` toggles all boxes
-- Light / dark / system theme; autostart via Startup folder shortcut (no registry); daily backups (keep 10); zip export / import; changeable data folder
+| Scenario | Capability |
+|---|---|
+| Desktop boxes | Borderless, semi-transparent, rounded zones you can drag, resize, pin, lock and hide; position, size, opacity and color are remembered. Deleting a box keeps the files |
+| Drop files | Drop desktop files onto a box to move them into its folder; confirmation is on by default, every move is logged and undoable |
+| One-click archive | Sort by extension (documents, images, archives, installers, media, other) and modified time (30 days by default); category names and target folders are editable |
+| Rule conditions | Filename keywords, regex (invalid regex is treated as no match), size range in MB, older than N days; extra source folders such as Downloads can be added |
+| Preview and name clash | Preview lists source, category and destination and lets you untick items; name clash policy: keep both (default, adds `(1)(2)`), skip, or overwrite the target (marked in preview and confirmation) |
+| Move log | Undo the last batch or any batch; files go back to where they were, occupied originals are skipped and reported |
+| AI 智能增强 | Pick a box and describe the tidy-up. The model strictly chooses one strategy from `folder` (create a folder and move files in), `rename` (rename a file) or `tidy` (sort by type into subfolders), then generates a DSL plan (new folders, rename, move into subfolders), reviews it and reports whether it is authorized. Invalid output is retried with feedback; revised plans are validated too. Three modes: fast (one pass), standard (generate + one review, default), precise (up to three review rounds until approved). Built-in free 讯飞星火 lite model shared with 北风 and 微信读书个人版, or your own OpenAI-compatible endpoint, model and key. Text only, no images. Only touches files inside the selected box folder; moves and renames go to the move log and can be undone, nothing is deleted |
+| Operation history and undo | Every AI run is written to `ai-history.json` with instruction, mode, strategy, plan, review, rounds, messages and undo data. The AI dialog lists the latest 10 entries; undo restores the moves/renames and removes empty folders created by that run (non-empty folders are kept and reported), then marks the entry as undone |
+| Broken shortcut check | Scans desktop and public desktop `.lnk` / `.url` files, lists shortcuts whose target no longer exists, and moves them to the `_失效快捷方式` folder on the desktop; logged and undoable, never deleted |
+| Auto archive | Optional daily auto archive: off by default, set a time (21:00 by default); once a day when the time is reached it archives with the current rules and logs the batch |
+| Tray and hotkey | Tray menu: show / hide all boxes, manager, archive, settings, quit; global hotkey `Ctrl+Alt+D` toggles all boxes |
+| Look and data | Light / dark / system theme; autostart via Startup folder shortcut (no registry); daily backups (keep 10); zip export / import (includes `ai-history.json`, never keys); changeable data folder |
 
 ## How
 
@@ -43,13 +63,35 @@ Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most W
 4. Archive: review the rules, add conditions or extra source folders if needed, click Preview, check the list, then Execute.
 5. Broken shortcuts: click Check broken shortcuts on the Boxes page and confirm; they move to `_失效快捷方式` on the desktop.
 6. Wrong move? Open Move log and click Undo; files return to their original place.
-7. AI 智能增强: click AI 智能增强 on the Boxes page, pick a box, enter an instruction, click 生成计划 to see the DSL plan and review result, then click 确认执行; the result can be undone in Move log. Settings → AI 智能增强 has the switch, three modes and endpoint settings.
+7. AI 智能增强: click AI 智能增强 on the Boxes page, pick a box, enter an instruction, click 生成计划 to see the chosen strategy, rounds, DSL plan and review result, then click 确认执行. The operation history below logs the run; click 撤回 to restore the files and remove empty folders created by the run.
+8. Settings → General holds the name clash policy and the daily auto archive switch and time (off by default). Settings → AI 智能增强 holds the enable switch, three modes and endpoint settings.
 
 ## Data
 
-Default: `C:\Users\<user>\AppData\Roaming\桌面整理\` — `boxes.json`, `archive.json`, `moves.json`, `backups\`, `settings.json`, `logs\`. Data stays on your machine; AI 智能增强 needs network access to the model endpoint (built-in 讯飞星火 lite by default, or your own) and only sends the instruction and the selected box's file list (name, type, size, extension), never images. The API key is stored only in the local `settings.json` and is stripped from backups and zip exports. Change the folder in Settings → Data. Uninstall from Settings → Data; files on your desktop are not touched.
+Default: `C:\Users\<user>\AppData\Roaming\桌面整理\` — `boxes.json`, `archive.json`, `moves.json`, `ai-history.json`, `backups\`, `settings.json`, `logs\`. Data stays on your machine; AI 智能增强 needs network access to the model endpoint (built-in 讯飞星火 lite by default, or your own) and only sends the instruction and the selected box's file list (name, type, size, extension), never images. The API key is stored only in the local `settings.json` and is stripped from backups and zip exports; `ai-history.json` is included in exports and merged safely on import. Change the folder in Settings → Data. Uninstall from Settings → Data; files on your desktop are not touched.
 
-Settings → General also holds the name clash policy and the daily auto archive switch and time (off by default). Settings → AI 智能增强 holds the enable switch, the three modes, and the endpoint, model and key.
+## FAQ
+
+<details>
+<summary>How does operation history undo work?</summary>
+
+Each AI run stores `batch_id` and the list of newly created folders in `ai-history.json`. Undo restores the move batch, then tries to remove created folders in reverse order; only empty folders are removed, non-empty ones are kept with a message. The entry is marked as undone and cannot be undone twice.
+
+</details>
+
+<details>
+<summary>What happens if the AI outputs something invalid?</summary>
+
+Strategy selection must return exactly one of `folder` / `rename` / `tidy`; invalid replies are retried with feedback up to 2 / 3 / 5 attempts for fast / standard / precise. Generated DSL is parsed and validated; failures are retried with the error message, and revised plans from review are validated too.
+
+</details>
+
+<details>
+<summary>What about auto archive and broken shortcuts?</summary>
+
+Auto archive is off by default and can be scheduled in Settings → General. Broken shortcut check moves `.lnk` / `.url` files whose target is gone to `_失效快捷方式` on the desktop, logged and undoable, never deleted.
+
+</details>
 
 ## Tip jar
 
