@@ -1,8 +1,9 @@
 use crate::archive::{normalize_rules, parse_hhmm, plan_archive};
+use crate::dsl::{join_rel, Op};
 use crate::models::*;
 use crate::mover::{
-    fmt_time, is_system_file, move_file, now_str, perform_moves, sanitize_folder_name, undo_batch_items, unique_path,
-    valid_file_name,
+    fmt_time, is_system_file, move_file, new_batch_id, now_str, perform_moves, sanitize_folder_name,
+    undo_batch_items, unique_path, valid_file_name,
 };
 use crate::paths;
 use chrono::{DateTime, Local};
@@ -517,6 +518,104 @@ impl Store {
         Ok(batch)
     }
 
+    /// 执行 AI 智能增强给出的 DSL 计划：只作用于指定盒子文件夹内，移动 / 重命名写入移动日志可撤销，mkdir 不产生移动记录。
+    pub fn ai_apply_plan(&mut self, box_id: &str, plan: &str) -> Result<AiApplyResult, String> {
+        let meta = self
+            .boxes
+            .boxes
+            .iter()
+            .find(|b| b.id == box_id)
+            .cloned()
+            .ok_or_else(|| "盒子不存在".to_string())?;
+        if meta.folder.trim().is_empty() {
+            return Err("这个盒子还没有设置文件夹".into());
+        }
+        let root = PathBuf::from(&meta.folder);
+        fs::create_dir_all(&root).map_err(|e| format!("创建文件夹失败: {e}"))?;
+        let ops = crate::dsl::parse_plan(plan)?;
+        if ops.is_empty() {
+            return Err("计划里没有可执行的操作".into());
+        }
+        crate::dsl::validate_plan(&root, &ops)?;
+        let policy = self.settings.conflict_policy.clone();
+        let now = Local::now();
+        let mut messages: Vec<String> = Vec::new();
+        let mut items: Vec<MoveRecord> = Vec::new();
+        for op in &ops {
+            match op {
+                Op::Mkdir { path } => {
+                    let target = join_rel(&root, path);
+                    if target.exists() {
+                        if !target.is_dir() {
+                            return Err(format!("已存在同名文件：{path}"));
+                        }
+                        messages.push(format!("文件夹已存在：{path}"));
+                    } else {
+                        fs::create_dir_all(&target).map_err(|e| format!("创建文件夹失败：{e}"))?;
+                        messages.push(format!("已新建文件夹：{path}"));
+                    }
+                }
+                Op::Rename { from, to } => {
+                    let src = root.join(from);
+                    let dst = root.join(to);
+                    if !src.exists() {
+                        return Err(format!("找不到要重命名的项目：{from}"));
+                    }
+                    if dst.exists() {
+                        return Err("目标已存在".into());
+                    }
+                    let pairs = vec![(src.to_string_lossy().to_string(), dst.to_string_lossy().to_string())];
+                    let batch = perform_moves("ai", "AI 智能增强", &pairs, &policy, now);
+                    for it in batch.items {
+                        if it.status == "moved" {
+                            messages.push(format!("已重命名：{from} → {to}"));
+                        } else {
+                            messages.push(format!("重命名失败：{from}（{}）", it.message));
+                        }
+                        items.push(it);
+                    }
+                }
+                Op::Move { from, to } => {
+                    let src = root.join(from);
+                    let dst = join_rel(&root, to).join(from);
+                    if !src.is_file() {
+                        return Err(format!("找不到要移动的文件：{from}"));
+                    }
+                    let pairs = vec![(src.to_string_lossy().to_string(), dst.to_string_lossy().to_string())];
+                    let batch = perform_moves("ai", "AI 智能增强", &pairs, &policy, now);
+                    for it in batch.items {
+                        let actual_name = Path::new(&it.dst)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(from)
+                            .to_string();
+                        if it.status == "moved" {
+                            messages.push(format!("已移动：{from} → {to}/{actual_name}"));
+                        } else if it.status == "skipped" {
+                            messages.push(format!("跳过：{from}（{}）", it.message));
+                        } else {
+                            messages.push(format!("移动失败：{from}（{}）", it.message));
+                        }
+                        items.push(it);
+                    }
+                }
+            }
+        }
+        if !items.is_empty() {
+            let ts = Local::now();
+            let batch = MoveBatch {
+                id: new_batch_id(ts),
+                kind: "ai".into(),
+                title: format!("AI 智能增强（{} 项）", items.len()),
+                created_at: fmt_time(ts),
+                items,
+                undone_at: None,
+            };
+            self.push_batch(batch)?;
+        }
+        Ok(AiApplyResult { messages })
+    }
+
     /// 把失效快捷方式移到 桌面\_失效快捷方式。只移动桌面和公共桌面上的 .lnk / .url，不删除。
     pub fn move_broken_shortcuts(&mut self, items: &[BrokenShortcut]) -> Result<MoveBatch, String> {
         if items.is_empty() {
@@ -635,9 +734,34 @@ impl Store {
         if parse_hhmm(&s.auto_archive_time).is_none() {
             return Err("自动归档时间请填 HH:MM，例如 21:00".into());
         }
+        s.ai.mode = crate::ai::valid_mode(&s.ai.mode);
+        s.ai.base_url = s.ai.base_url.trim().trim_end_matches('/').to_string();
+        if !s.ai.base_url.is_empty()
+            && !(s.ai.base_url.starts_with("http://") || s.ai.base_url.starts_with("https://"))
+        {
+            return Err("AI 智能增强接口地址要以 http:// 或 https:// 开头".into());
+        }
+        if s.ai.base_url.chars().count() > 300 {
+            return Err("AI 智能增强接口地址太长".into());
+        }
+        s.ai.model = s.ai.model.trim().to_string();
+        if s.ai.model.chars().count() > 60 {
+            return Err("AI 智能增强模型名太长，最多 60 个字符".into());
+        }
+        s.ai.api_key = s.ai.api_key.trim().to_string();
+        if s.ai.api_key.chars().count() > 200 {
+            return Err("AI 智能增强密钥太长".into());
+        }
         self.settings = s;
         self.save_settings_file()?;
         Ok(self.settings.clone())
+    }
+
+    /// 备份 / 导出用的设置副本：保留 ai.mode 等配置，但不带 AI 密钥。
+    pub fn masked_settings(&self) -> Settings {
+        let mut s = self.settings.clone();
+        s.ai.api_key.clear();
+        s
     }
 
     pub fn set_data_dir(&mut self, new_dir: &str) -> Result<Settings, String> {
@@ -681,6 +805,17 @@ impl Store {
         Ok(())
     }
 
+    fn zip_add_bytes<W: Write + std::io::Seek>(zw: &mut zip::ZipWriter<W>, name: &str, data: &[u8]) -> Result<(), String> {
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zw.start_file(name, opts).map_err(|e| format!("打包失败: {e}"))?;
+        zw.write_all(data).map_err(|e| format!("打包失败: {e}"))?;
+        Ok(())
+    }
+
+    fn masked_settings_json(&self) -> Result<Vec<u8>, String> {
+        serde_json::to_vec_pretty(&self.masked_settings()).map_err(|e| format!("序列化失败: {e}"))
+    }
+
     pub fn create_backup(&mut self) -> Result<PathBuf, String> {
         fs::create_dir_all(self.backups_dir()).map_err(|e| format!("创建备份目录失败: {e}"))?;
         let ts = Local::now().format("%Y%m%d-%H%M%S%3f").to_string();
@@ -697,7 +832,8 @@ impl Store {
             for name in ["boxes.json", "archive.json", "moves.json"] {
                 Self::zip_add_file(&mut zw, name, &self.data_dir.join(name))?;
             }
-            Self::zip_add_file(&mut zw, "settings.json", &self.root_dir.join("settings.json"))?;
+            let settings_json = self.masked_settings_json()?;
+            Self::zip_add_bytes(&mut zw, "settings.json", &settings_json)?;
             zw.finish().map_err(|e| format!("打包失败: {e}"))?;
         }
         fs::rename(&tmp, &path).map_err(|e| format!("保存备份失败: {e}"))?;
@@ -763,6 +899,8 @@ impl Store {
             for name in ["boxes.json", "archive.json", "moves.json"] {
                 Self::zip_add_file(&mut zw, name, &self.data_dir.join(name))?;
             }
+            let settings_json = self.masked_settings_json()?;
+            Self::zip_add_bytes(&mut zw, "settings.json", &settings_json)?;
             let manifest = serde_json::json!({
                 "app": "桌面整理",
                 "version": 1,
@@ -804,7 +942,7 @@ impl Store {
                 continue;
             };
             let name = enclosed.to_string_lossy().replace('\\', "/");
-            if !matches!(name.as_str(), "boxes.json" | "archive.json" | "moves.json") {
+            if !matches!(name.as_str(), "boxes.json" | "archive.json" | "moves.json" | "settings.json") {
                 continue;
             }
             let mut s = String::new();
@@ -862,6 +1000,21 @@ impl Store {
                 self.moves.batches.sort_by(|a, b| b.created_at.cmp(&a.created_at));
                 self.moves.batches.truncate(200);
                 self.save_moves_file()?;
+            }
+        }
+        if let Some(raw) = texts.get("settings.json") {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
+                let has_ai = value.get("ai").is_some();
+                if let Ok(mut imported_settings) = serde_json::from_value::<Settings>(value) {
+                    if !has_ai {
+                        imported_settings.ai = self.settings.ai.clone();
+                    }
+                    // 导出的设置不带密钥；导入时密钥为空就沿用本机已填的
+                    if imported_settings.ai.api_key.trim().is_empty() {
+                        imported_settings.ai.api_key = self.settings.ai.api_key.clone();
+                    }
+                    let _ = self.update_settings(imported_settings);
+                }
             }
         }
         Ok(ImportResult {
@@ -1477,5 +1630,105 @@ mod tests {
         assert_eq!(u.batch_count, 0);
         assert!(u.data_bytes > 0);
         assert_eq!(u.paths.data_dir, store.data_dir.to_string_lossy().to_string());
+    }
+
+    fn read_zip_json(path: &Path, name: &str) -> serde_json::Value {
+        let file = fs::File::open(path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut f = archive.by_name(name).unwrap();
+        let mut s = String::new();
+        f.read_to_string(&mut s).unwrap();
+        serde_json::from_str(&s).unwrap()
+    }
+
+    #[test]
+    fn ai_settings_normalized_and_export_masks_key() {
+        let (dir, mut store) = new_store();
+        let saved = store
+            .update_settings(Settings {
+                ai: AiSettings {
+                    enabled: true,
+                    mode: "precise".into(),
+                    base_url: " https://example.com/v1/ ".into(),
+                    model: " custom ".into(),
+                    api_key: " sk-secret ".into(),
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(saved.ai.mode, "precise");
+        assert_eq!(saved.ai.base_url, "https://example.com/v1");
+        assert_eq!(saved.ai.model, "custom");
+        assert_eq!(saved.ai.api_key, "sk-secret");
+
+        assert!(store
+            .update_settings(Settings {
+                ai: AiSettings {
+                    base_url: "ftp://x".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .is_err());
+        assert!(store
+            .update_settings(Settings {
+                ai: AiSettings {
+                    model: "m".repeat(61),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .is_err());
+        let fallback = store
+            .update_settings(Settings {
+                ai: AiSettings {
+                    mode: "weird".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(fallback.ai.mode, "standard");
+
+        // 备份和导出都保留 ai.mode，但不带 api_key
+        let saved = store
+            .update_settings(Settings {
+                ai: AiSettings {
+                    enabled: true,
+                    mode: "precise".into(),
+                    base_url: "https://example.com/v1".into(),
+                    model: "custom".into(),
+                    api_key: "sk-secret".into(),
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(saved.ai.api_key, "sk-secret");
+        let backup = store.create_backup().unwrap();
+        let backup_settings = read_zip_json(&backup, "settings.json");
+        assert_eq!(backup_settings["ai"]["mode"], "precise");
+        assert_eq!(backup_settings["ai"]["api_key"], "");
+
+        let export = dir.path().join("export-ai.zip");
+        store.export_zip(&export).unwrap();
+        let export_settings = read_zip_json(&export, "settings.json");
+        assert_eq!(export_settings["ai"]["mode"], "precise");
+        assert_eq!(export_settings["ai"]["api_key"], "");
+
+        // 导入：恢复 ai.mode，密钥沿用本机已填的
+        let dir2 = tempdir().unwrap();
+        let mut store2 = Store::load_at(dir2.path().to_path_buf(), Some(dir2.path().to_path_buf()));
+        store2
+            .update_settings(Settings {
+                ai: AiSettings {
+                    api_key: "local-key".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        store2.import_path(&export).unwrap();
+        assert_eq!(store2.settings.ai.mode, "precise");
+        assert_eq!(store2.settings.ai.api_key, "local-key");
     }
 }

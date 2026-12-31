@@ -44,6 +44,28 @@ export interface BoxInput {
 
 export type ConflictPolicy = "rename" | "skip" | "overwrite";
 
+export type AiMode = "fast" | "standard" | "precise";
+
+export interface AiSettings {
+  enabled: boolean;
+  mode: AiMode;
+  base_url: string;
+  model: string;
+  api_key: string;
+}
+
+export interface AiPlan {
+  mode: string;
+  plan: string;
+  review: string;
+  authorized: boolean;
+  rounds: number;
+}
+
+export interface AiApplyResult {
+  messages: string[];
+}
+
 export interface Settings {
   version: number;
   theme: "light" | "dark" | "system";
@@ -61,6 +83,7 @@ export interface Settings {
   auto_archive_enabled: boolean;
   auto_archive_time: string;
   last_auto_archive: string | null;
+  ai: AiSettings;
 }
 
 export interface CategoryRule {
@@ -129,7 +152,7 @@ export interface MoveRecord {
 
 export interface MoveBatch {
   id: string;
-  kind: "archive" | "drop" | "shortcuts";
+  kind: "archive" | "drop" | "shortcuts" | "ai";
   title: string;
   created_at: string;
   items: MoveRecord[];

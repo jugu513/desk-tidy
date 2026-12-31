@@ -267,6 +267,109 @@ pub fn execute_archive(app: AppHandle, state: State<'_, AppState>, items: Vec<Ar
     Ok(batch)
 }
 
+fn ai_size_label(size: u64) -> String {
+    if size >= 1024 * 1024 {
+        format!("{:.1} MB", size as f64 / 1024.0 / 1024.0)
+    } else if size >= 1024 {
+        format!("{:.1} KB", size as f64 / 1024.0)
+    } else {
+        format!("{size} B")
+    }
+}
+
+fn ai_system_prompt(box_name: &str, folder: &str, files: &[FileEntry], total: usize) -> String {
+    let listed: Vec<String> = files
+        .iter()
+        .take(100)
+        .map(|f| {
+            if f.is_dir {
+                format!("- {}（文件夹）", f.name)
+            } else {
+                let ext = if f.ext.is_empty() { "无".to_string() } else { f.ext.clone() };
+                format!("- {}（文件，{}，扩展名 {}）", f.name, ai_size_label(f.size), ext)
+            }
+        })
+        .collect();
+    let list_text = if listed.is_empty() {
+        "（空）".to_string()
+    } else {
+        listed.join("\n")
+    };
+    let more = if total > listed.len() {
+        format!("\n还有 {} 项未列出。", total - listed.len())
+    } else {
+        String::new()
+    };
+    format!(
+        "你是桌面整理工具的「AI 智能增强」，负责把整理指令变成可执行的 DSL 计划。\n\
+只输出 DSL，每行一个操作，不要输出解释、不要输出 Markdown 代码围栏。\n\
+\n\
+可用操作（作用域仅限当前盒子文件夹）：\n\
+- mkdir \"文件夹名\" —— 在盒子文件夹里新建文件夹，支持 \"a/b\" 多级\n\
+- rename \"旧文件名\" -> \"新文件名\" —— 重命名盒子文件夹下的直接子项（文件或文件夹），目标已存在会报错\n\
+- move \"文件名\" -> \"子文件夹\" —— 把盒子文件夹下的文件移动到子文件夹（不存在会自动创建，支持多级）\n\
+\n\
+安全要求：\n\
+1. 只能操作当前盒子文件夹里的内容，不能移动盒子文件夹之外的路径。\n\
+2. 只能写文件名或相对子文件夹，禁止绝对路径，禁止出现 ..。\n\
+3. 不删除任何文件，只允许 mkdir、rename、move 三种操作。\n\
+4. 文件名必须来自下面的文件清单；可以加 # 开头的注释行。\n\
+\n\
+当前盒子：{box_name}\n\
+盒子文件夹：{folder}\n\
+当前盒子文件夹里的文件清单（最多 100 项）：\n{list_text}{more}\n\
+\n\
+请根据用户指令输出 DSL 计划："
+    )
+}
+
+#[tauri::command]
+pub async fn ai_plan_tidy(
+    state: State<'_, AppState>,
+    box_id: String,
+    instruction: String,
+) -> Result<AiPlan, String> {
+    let instruction = instruction.trim().to_string();
+    if instruction.is_empty() {
+        return Err("请先输入整理指令".into());
+    }
+    if instruction.chars().count() > 500 {
+        return Err("整理指令太长了，最多 500 字".into());
+    }
+    let (ai, system) = {
+        let store = lock_store(&state)?;
+        let meta = store.get_box_meta(&box_id).ok_or_else(|| "盒子不存在".to_string())?;
+        if meta.folder.trim().is_empty() {
+            return Err("这个盒子还没有设置文件夹".into());
+        }
+        let dto = store.get_box(&box_id)?;
+        if !dto.exists {
+            return Err("盒子文件夹不存在，请先创建或重新设置文件夹".into());
+        }
+        let ai = store.settings.ai.clone();
+        let system = ai_system_prompt(&meta.name, &meta.folder, &dto.files, dto.count);
+        (ai, system)
+    };
+    tauri::async_runtime::spawn_blocking(move || crate::ai::run_plan(&ai, &system, &instruction))
+        .await
+        .map_err(|e| format!("AI 智能增强执行失败：{e}"))?
+}
+
+#[tauri::command]
+pub fn ai_apply_tidy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    box_id: String,
+    plan: String,
+) -> Result<AiApplyResult, String> {
+    let result = {
+        let mut store = lock_store(&state)?;
+        store.ai_apply_plan(&box_id, &plan)?
+    };
+    emit_changed(&app, &["boxes-changed", "logs-changed"]);
+    Ok(result)
+}
+
 /// 后台线程每 30 秒调一次：开启自动归档、到点且当天没执行过，就按当前规则归档一批。
 pub fn auto_archive_tick(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();

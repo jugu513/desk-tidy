@@ -324,6 +324,46 @@ try {
   await page.waitForFunction(() => document.querySelectorAll(".pv-table tbody tr").length === 12);
   check(true, "移除额外目录后恢复 12 个文件");
 
+  // 5.3 AI 智能增强：生成计划、复核授权、确认执行
+  await page.click('.nav-item[data-tab="boxes"]');
+  await page.waitForSelector('[data-act="ai-enhance"]');
+  await page.click('[data-act="ai-enhance"]');
+  await page.waitForSelector(".ai-modal");
+  check((await page.locator(".ai-modal h3").textContent()) === "AI 智能增强", "打开 AI 智能增强弹窗");
+  await page.fill(".ai-input", "新建文件夹 工作");
+  await page.click(".ai-generate");
+  await page.waitForFunction(() => (document.querySelector(".ai-plan")?.textContent || "").includes("mkdir"));
+  const plan1 = await page.locator(".ai-plan").textContent();
+  check(plan1.includes('mkdir "工作"'), "AI 智能增强生成 mkdir 计划");
+  check((await page.locator(".ai-review").textContent()).includes("已授权"), "AI 智能增强显示复核授权");
+  await page.click(".ai-confirm");
+  await page.waitForFunction((k) => {
+    const s = JSON.parse(localStorage.getItem(k));
+    return (s.folders["C:\\Users\\你\\Desktop\\工作"] || []).some((f) => f.name === "工作" && f.is_dir);
+  }, KEY);
+  check((await page.locator(".ai-modal").count()) === 0, "确认执行后关闭弹窗");
+
+  await page.click('[data-act="ai-enhance"]');
+  await page.waitForSelector(".ai-modal");
+  await page.fill(".ai-input", "把文件整理到 文档 文件夹");
+  await page.click(".ai-generate");
+  await page.waitForFunction(() => (document.querySelector(".ai-plan")?.textContent || "").includes("move"));
+  const plan2 = await page.locator(".ai-plan").textContent();
+  check(plan2.includes('move "周报.docx" -> "文档"'), "AI 智能增强生成 move 计划");
+  await page.click(".ai-confirm");
+  await page.waitForFunction((k) => {
+    const s = JSON.parse(localStorage.getItem(k));
+    return (s.folders["C:\\Users\\你\\Desktop\\工作\\文档"] || []).length >= 1;
+  }, KEY);
+  const afterAi = await page.evaluate((k) => {
+    const s = JSON.parse(localStorage.getItem(k));
+    const boxArr = s.folders["C:\\Users\\你\\Desktop\\工作"] || [];
+    const docArr = s.folders["C:\\Users\\你\\Desktop\\工作\\文档"] || [];
+    return { boxNames: boxArr.map((f) => f.name), docNames: docArr.map((f) => f.name), batch: s.batches[0] };
+  }, KEY);
+  check(afterAi.docNames.includes("周报.docx") && !afterAi.boxNames.includes("周报.docx"), "AI 智能增强移动文件到 文档 文件夹");
+  check(afterAi.batch.kind === "ai" && afterAi.batch.title.includes("AI 智能增强"), "AI 智能增强写入移动日志");
+
   // 6. 设置窗口
   const settings = await ctx.newPage();
   attach(settings, "settings");
@@ -349,6 +389,22 @@ try {
   await settings.locator("#set-auto-archive").uncheck();
   await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.auto_archive_enabled === false, KEY);
   check(true, "自动归档可以关闭");
+
+  // AI 智能增强设置：三档模式保存
+  await settings.click('.nav-item[data-tab="ai"]');
+  await settings.waitForSelector("#ai-mode-seg");
+  check((await settings.locator("#ai-mode-seg .seg-btn.on").textContent()) === "标准", "AI 智能增强默认标准模式");
+  await settings.click('[data-ai-mode="precise"]');
+  await settings.click("#save-ai");
+  await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.ai.mode === "precise", KEY);
+  check(true, "AI 智能增强切换到精准模式并保存");
+  await settings.waitForTimeout(120);
+  await settings.click('[data-ai-mode="standard"]');
+  await settings.click("#save-ai");
+  await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.ai.mode === "standard", KEY);
+  check(true, "AI 智能增强切回标准模式并保存");
+  await settings.waitForTimeout(120);
+
   await settings.click('.nav-item[data-tab="appearance"]');
   await settings.waitForSelector("#theme-seg");
   await settings.click('[data-theme="dark"]');

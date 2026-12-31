@@ -1,5 +1,7 @@
+mod ai;
 mod archive;
 mod commands;
+mod dsl;
 mod install;
 mod models;
 mod mover;
@@ -101,6 +103,8 @@ pub fn run() {
             commands::save_rules,
             commands::preview_archive,
             commands::execute_archive,
+            commands::ai_plan_tidy,
+            commands::ai_apply_tidy,
             commands::list_batches,
             commands::undo_batch,
             commands::undo_last,

@@ -51,6 +51,50 @@ fn default_conflict_policy() -> String {
 fn default_auto_archive_time() -> String {
     "21:00".into()
 }
+fn default_ai_mode() -> String {
+    "standard".into()
+}
+
+/// AI 智能增强设置：默认用内置免费模型（讯飞星火 lite），接口地址 / 模型 / 密钥留空就用内置。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AiSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_ai_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub api_key: String,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: default_ai_mode(),
+            base_url: String::new(),
+            model: String::new(),
+            api_key: String::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AiPlan {
+    pub mode: String,
+    pub plan: String,
+    pub review: String,
+    pub authorized: bool,
+    pub rounds: u32,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct AiApplyResult {
+    pub messages: Vec<String>,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct WindowState {
@@ -189,6 +233,8 @@ pub struct Settings {
     pub auto_archive_time: String,
     #[serde(default)]
     pub last_auto_archive: Option<String>,
+    #[serde(default)]
+    pub ai: AiSettings,
 }
 
 impl Default for Settings {
@@ -210,6 +256,7 @@ impl Default for Settings {
             auto_archive_enabled: false,
             auto_archive_time: default_auto_archive_time(),
             last_auto_archive: None,
+            ai: AiSettings::default(),
         }
     }
 }

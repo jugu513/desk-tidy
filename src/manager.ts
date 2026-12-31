@@ -2,7 +2,7 @@ import { api, onEvent } from "./api";
 import { APP_NAME, APP_VERSION } from "./config";
 import { isTauri } from "./env";
 import { applyAppTheme, BOX_COLORS } from "./theme";
-import type { ArchiveItem, ArchivePreview, ArchiveRules, BoxDto, BrokenShortcut, MoveBatch, Settings, UndoResult } from "./types";
+import type { AiPlan, ArchiveItem, ArchivePreview, ArchiveRules, BoxDto, BrokenShortcut, MoveBatch, Settings, UndoResult } from "./types";
 import { $, basename, escapeHtml, formatDateTime, formatRelative, iconSvg, modalAlert, modalConfirm, toast } from "./ui";
 import { windowReady } from "./win";
 
@@ -99,6 +99,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         <div><h1>分区盒子</h1><p class="sub">共 ${boxes.length} 个。盒子只是桌面上的分区，把文件拖进去才移动；删盒子不会删文件。</p></div>
         <div class="toolbar">
           <button class="btn btn-primary" data-act="new-box">${iconSvg("plus", 14)} 新建盒子</button>
+          <button class="btn" data-act="ai-enhance">${iconSvg("ai", 14)} AI 智能增强</button>
           <button class="btn" data-act="show-all">显示全部</button>
           <button class="btn" data-act="hide-all">隐藏全部</button>
           <button class="btn" data-act="check-shortcuts">检查失效快捷方式</button>
@@ -178,6 +179,152 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       }
     });
     setTimeout(() => (wrap.querySelector(".in-name") as HTMLInputElement)?.focus(), 30);
+  }
+
+  // ---------- AI 智能增强 ----------
+
+  function aiModeLabel(mode: string | undefined): string {
+    if (mode === "fast") return "快速（一轮完成）";
+    if (mode === "precise") return "精准（多轮复核直到通过）";
+    return "标准（生成后复核一轮）";
+  }
+
+  function openAiEnhanceDialog(): void {
+    const ai = settings?.ai || { enabled: true, mode: "standard", base_url: "", model: "", api_key: "" };
+    const enabled = ai.enabled !== false;
+    const boxOptions = boxes
+      .map((b, i) => `<option value="${escapeHtml(b.id)}" ${i === 0 ? "selected" : ""}>${escapeHtml(b.name)}（${escapeHtml(b.folder)}）</option>`)
+      .join("");
+    const wrap = document.createElement("div");
+    wrap.className = "modal-mask";
+    wrap.innerHTML = `
+      <div class="modal-box modal-form ai-modal" role="dialog" aria-modal="true">
+        <h3>AI 智能增强</h3>
+        <p class="ai-tip">选一个分区盒子，输入整理指令，AI 智能增强生成 DSL 计划并复核，确认后才会执行。只整理所选盒子里的文件，移动和重命名写入移动日志，可以撤销；不删除任何文件。</p>
+        <label>选择盒子<select class="ai-box" ${boxes.length ? "" : "disabled"}>${boxOptions || `<option value="">（还没有分区盒子）</option>`}</select></label>
+        <label>整理指令<input type="text" class="ai-input" maxlength="500" placeholder="例如：把文件整理到 文档 文件夹" ${enabled ? "" : "disabled"} /></label>
+        <div class="ai-examples">示例：
+          <button type="button" class="ai-example" data-example="新建文件夹 工作">新建文件夹 工作</button>
+          <button type="button" class="ai-example" data-example="把文件整理到 文档 文件夹">把文件整理到 文档 文件夹</button>
+          <button type="button" class="ai-example" data-example="把第一个文件重命名为 新名字">把第一个文件重命名为 新名字</button>
+        </div>
+        <p class="ai-mode">当前模式：${escapeHtml(aiModeLabel(ai.mode))}</p>
+        <div class="ai-err ${enabled ? "hidden" : ""}">${enabled ? "" : "AI 智能增强未开启，请到 设置 → AI 智能增强 打开"}</div>
+        <div class="ai-result hidden">
+          <div class="ai-section"><b>计划</b><pre class="ai-plan"></pre></div>
+          <div class="ai-section"><b>复核</b><div class="ai-review"></div></div>
+        </div>
+        <div class="modal-actions">
+          <button class="btn" data-v="cancel">取消</button>
+          <button class="btn btn-primary ai-generate" data-v="plan" ${enabled && boxes.length ? "" : "disabled"}>生成计划</button>
+          <button class="btn btn-primary ai-confirm" data-v="confirm" disabled>确认执行</button>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    const boxSel = wrap.querySelector(".ai-box") as HTMLSelectElement;
+    const input = wrap.querySelector(".ai-input") as HTMLInputElement;
+    const errEl = wrap.querySelector(".ai-err") as HTMLElement;
+    const resultEl = wrap.querySelector(".ai-result") as HTMLElement;
+    const planEl = wrap.querySelector(".ai-plan") as HTMLElement;
+    const reviewEl = wrap.querySelector(".ai-review") as HTMLElement;
+    const genBtn = wrap.querySelector(".ai-generate") as HTMLButtonElement;
+    const confirmBtn = wrap.querySelector(".ai-confirm") as HTMLButtonElement;
+    let current: AiPlan | null = null;
+    const close = () => wrap.remove();
+    const showErr = (msg: string) => {
+      errEl.textContent = msg;
+      errEl.classList.remove("hidden");
+    };
+    const clearErr = () => {
+      errEl.textContent = "";
+      errEl.classList.add("hidden");
+    };
+    const submitPlan = () => {
+      if (!enabled) {
+        showErr("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+        return;
+      }
+      const boxId = boxSel?.value || "";
+      if (!boxId) {
+        showErr("还没有分区盒子，请先新建盒子");
+        return;
+      }
+      const instruction = input.value.trim();
+      if (!instruction) {
+        showErr("先输入整理指令");
+        return;
+      }
+      clearErr();
+      genBtn.disabled = true;
+      genBtn.textContent = "生成中…";
+      void api
+        .aiPlanTidy(boxId, instruction)
+        .then((plan) => {
+          current = plan;
+          resultEl.classList.remove("hidden");
+          planEl.textContent = plan.plan || "（没有可执行的操作）";
+          reviewEl.textContent = `${plan.authorized ? "已授权" : "待确认"} · ${plan.review}`;
+          confirmBtn.disabled = !plan.plan.trim();
+          genBtn.disabled = false;
+          genBtn.textContent = "生成计划";
+        })
+        .catch((err) => {
+          genBtn.disabled = false;
+          genBtn.textContent = "生成计划";
+          showErr(String(err));
+        });
+    };
+    const submitApply = () => {
+      if (!current || !current.plan.trim()) return;
+      const boxId = boxSel?.value || "";
+      if (!boxId) return;
+      clearErr();
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "执行中…";
+      void api
+        .aiApplyTidy(boxId, current.plan)
+        .then(async (res) => {
+          close();
+          await refreshBoxes();
+          await refreshBatches();
+          toast(res.messages.length ? res.messages.join("；") : "已执行");
+        })
+        .catch((err) => {
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = "确认执行";
+          showErr(String(err));
+        });
+    };
+    wrap.addEventListener("click", (e) => {
+      const t = e.target as HTMLElement;
+      if (t === wrap) {
+        close();
+        return;
+      }
+      const ex = t.closest("[data-example]") as HTMLElement | null;
+      if (ex) {
+        input.value = ex.dataset.example || "";
+        input.focus();
+        return;
+      }
+      const v = t.closest("[data-v]")?.getAttribute("data-v");
+      if (v === "cancel") close();
+      if (v === "plan") submitPlan();
+      if (v === "confirm") submitApply();
+    });
+    boxSel?.addEventListener("change", () => {
+      current = null;
+      resultEl.classList.add("hidden");
+      confirmBtn.disabled = true;
+      clearErr();
+    });
+    input?.addEventListener("keydown", (e) => {
+      if ((e as KeyboardEvent).key === "Enter") {
+        e.preventDefault();
+        submitPlan();
+      }
+    });
+    setTimeout(() => input?.focus(), 30);
   }
 
   // ---------- 一键归档 ----------
@@ -460,7 +607,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
                 </li>`;
               })
               .join("");
-            const kindLabel = b.kind === "archive" ? "归档" : b.kind === "shortcuts" ? "失效快捷方式" : "拖入";
+            const kindLabel = b.kind === "archive" ? "归档" : b.kind === "shortcuts" ? "失效快捷方式" : b.kind === "ai" ? "AI 智能增强" : "拖入";
             return `<article class="batch-item" data-id="${escapeHtml(b.id)}">
               <div class="batch-head">
                 <span class="pill">${kindLabel}</span>
@@ -613,6 +760,10 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     }
     if (act === "new-box") {
       openBoxDialog();
+      return;
+    }
+    if (act === "ai-enhance") {
+      openAiEnhanceDialog();
       return;
     }
     if (act === "show-all") {

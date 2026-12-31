@@ -1,0 +1,396 @@
+use crate::models::{AiPlan, AiSettings};
+use serde_json::json;
+
+/// 内置免费模型：讯飞星火 lite，密钥与北风、微信读书个人版共用同一套配置（XOR 混淆）。
+/// 只用于内置免费模型；用户可在设置里换成自己的接口地址、模型和密钥。
+const BUILTIN_BASE: &str = "https://spark-api-open.xf-yun.com/v1";
+const BUILTIN_MODEL: &str = "lite";
+const BUILTIN_KEY_BYTES: [u8; 41] = [
+    50, 4, 17, 55, 6, 87, 91, 84, 87, 93, 186, 129, 175, 177, 173, 195, 220, 204, 225, 215, 100, 5,
+    22, 23, 14, 119, 127, 115, 68, 96, 187, 185, 130, 135, 144, 242, 230, 222, 242, 219, 2,
+];
+
+const DISABLED_MSG: &str = "AI 智能增强未开启，请到 设置 → AI 智能增强 打开";
+
+const REVIEW_PROMPT: &str = "你现在只做审核，不要执行。检查计划是否满足用户需求、操作名与参数是否合法完整。没问题时第一行只输出：授权。第二行起用一句话说明。有问题时不要输出授权，直接输出修正后的完整 DSL（只含操作，不要解释）。";
+
+fn builtin_key() -> String {
+    BUILTIN_KEY_BYTES
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b ^ 0x5A ^ (((i * 13) & 255) as u8)) as char)
+        .collect()
+}
+
+pub fn effective_base(ai: &AiSettings) -> String {
+    let b = ai.base_url.trim().trim_end_matches('/');
+    if b.is_empty() {
+        BUILTIN_BASE.to_string()
+    } else {
+        b.to_string()
+    }
+}
+
+pub fn effective_model(ai: &AiSettings) -> String {
+    let m = ai.model.trim();
+    if m.is_empty() {
+        BUILTIN_MODEL.to_string()
+    } else {
+        m.to_string()
+    }
+}
+
+pub fn effective_key(ai: &AiSettings) -> String {
+    let k = ai.api_key.trim();
+    if k.is_empty() {
+        builtin_key()
+    } else {
+        k.to_string()
+    }
+}
+
+/// 三档模式：fast / standard / precise，其余一律回退 standard。
+pub fn valid_mode(m: &str) -> String {
+    match m.trim() {
+        "fast" => "fast".into(),
+        "precise" => "precise".into(),
+        _ => "standard".into(),
+    }
+}
+
+pub fn mode_label(m: &str) -> &'static str {
+    match valid_mode(m).as_str() {
+        "fast" => "快速",
+        "precise" => "精准",
+        _ => "标准",
+    }
+}
+
+/// 纯文本对话：只用 system + user 两段文字，不传图片。
+pub fn chat(ai: &AiSettings, system: &str, user: &str) -> Result<String, String> {
+    if !ai.enabled {
+        return Err(DISABLED_MSG.into());
+    }
+    let base = effective_base(ai);
+    let url = format!("{base}/chat/completions");
+    let key = effective_key(ai);
+    let model = effective_model(ai);
+    let body = json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "temperature": 0.3,
+        "max_tokens": 900,
+        "stream": false,
+    });
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(90))
+        .build();
+    let resp = agent
+        .post(&url)
+        .set("Authorization", &format!("Bearer {key}"))
+        .set("Content-Type", "application/json")
+        .send_json(body);
+    let resp = match resp {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, _)) => {
+            return Err(match code {
+                401 | 403 => "AI 智能增强密钥无效或没有权限，请到 设置 → AI 智能增强 检查".into(),
+                404 => "AI 智能增强接口地址不对，找不到 chat/completions".into(),
+                429 => "AI 智能增强请求太频繁，稍后再试".into(),
+                500..=599 => "AI 智能增强服务暂时不可用，稍后再试".into(),
+                _ => format!("AI 智能增强请求失败（HTTP {code}）"),
+            })
+        }
+        Err(ureq::Error::Transport(t)) => return Err(format!("连不上 AI 智能增强服务：{t}")),
+    };
+    let value: serde_json::Value = resp.into_json().map_err(|e| format!("AI 智能增强返回格式不对: {e}"))?;
+    if let Some(err) = value.get("error") {
+        let msg = err
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("AI 智能增强返回错误");
+        return Err(format!("AI 智能增强返回错误：{msg}"));
+    }
+    let text = value
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if text.is_empty() {
+        return Err("AI 智能增强没有返回内容，请稍后再试".into());
+    }
+    Ok(text)
+}
+
+/// 去掉 Markdown 围栏，只保留以 ASCII 小写操作名开头或 # 注释的行。
+fn clean_plan(raw: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("```") {
+            continue;
+        }
+        if t.starts_with('#') {
+            lines.push(t.to_string());
+            continue;
+        }
+        if t.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false) {
+            lines.push(t.to_string());
+        }
+    }
+    lines.join("\n")
+}
+
+/// 复核首行去掉 Markdown 符号，判断是否授权。
+fn is_approved(text: &str) -> bool {
+    let first = text
+        .lines()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '#' | '*' | '`' | '>' | '_' | '~' | '-'))
+        .trim();
+    if first.starts_with("授权") || first.starts_with("通过") {
+        return true;
+    }
+    let lower = first.to_lowercase();
+    lower.starts_with("approved") || lower.starts_with("ok")
+}
+
+/// 生成计划并按模式复核：快速=一轮完成；标准=生成后复核一轮；精准=最多 3 轮复核直到通过。
+pub fn plan_with<F>(ai: &AiSettings, system: &str, user: &str, call: F) -> Result<AiPlan, String>
+where
+    F: Fn(&str, &str) -> Result<String, String>,
+{
+    if !ai.enabled {
+        return Err(DISABLED_MSG.into());
+    }
+    let mode = valid_mode(&ai.mode);
+    let mut rounds = 0u32;
+    let raw = call(system, user)?;
+    rounds += 1;
+    let mut plan = clean_plan(&raw);
+    if plan.is_empty() {
+        return Err("AI 智能增强没有给出可执行的操作，请换个说法再试".into());
+    }
+    if mode == "fast" {
+        return Ok(AiPlan {
+            mode,
+            plan,
+            review: "快速模式：直接生成，未做复核".into(),
+            authorized: true,
+            rounds,
+        });
+    }
+    let max_reviews = if mode == "precise" { 3 } else { 1 };
+    let review_system = format!("{system}\n\n{REVIEW_PROMPT}");
+    let mut review = String::new();
+    let mut authorized = false;
+    for _ in 0..max_reviews {
+        let review_user = format!("用户需求：\n{user}\n\n待检查计划：\n{plan}");
+        let resp = call(&review_system, &review_user)?;
+        rounds += 1;
+        let text = resp.trim().to_string();
+        if is_approved(&text) {
+            authorized = true;
+            review = text;
+            break;
+        }
+        let revised = clean_plan(&text);
+        if !revised.is_empty() {
+            plan = revised;
+            review = if text.is_empty() { "复核已修正计划，待确认".into() } else { text };
+        } else {
+            review = if text.is_empty() { "复核未通过，请检查计划".into() } else { text };
+        }
+    }
+    if review.is_empty() {
+        review = "复核未通过，请检查计划".into();
+    }
+    Ok(AiPlan {
+        mode,
+        plan,
+        review,
+        authorized,
+        rounds,
+    })
+}
+
+pub fn run_plan(ai: &AiSettings, system: &str, user: &str) -> Result<AiPlan, String> {
+    plan_with(ai, system, user, |s, u| chat(ai, s, u))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn builtin_key_decodes_to_non_empty() {
+        let k = builtin_key();
+        assert!(k.len() >= 30);
+        assert!(!k.contains('\u{0}'));
+    }
+
+    #[test]
+    fn effective_settings_fall_back_to_builtin() {
+        let mut ai = AiSettings::default();
+        assert_eq!(effective_base(&ai), "https://spark-api-open.xf-yun.com/v1");
+        assert_eq!(effective_model(&ai), "lite");
+        assert_eq!(effective_key(&ai), builtin_key());
+        ai.base_url = " https://example.com/v1/ ".into();
+        ai.model = " custom ".into();
+        ai.api_key = " sk-test ".into();
+        assert_eq!(effective_base(&ai), "https://example.com/v1");
+        assert_eq!(effective_model(&ai), "custom");
+        assert_eq!(effective_key(&ai), "sk-test");
+    }
+
+    #[test]
+    fn mode_normalization_and_labels() {
+        assert_eq!(valid_mode("fast"), "fast");
+        assert_eq!(valid_mode("standard"), "standard");
+        assert_eq!(valid_mode("precise"), "precise");
+        assert_eq!(valid_mode("unknown"), "standard");
+        assert_eq!(valid_mode(""), "standard");
+        assert_eq!(mode_label("fast"), "快速");
+        assert_eq!(mode_label("standard"), "标准");
+        assert_eq!(mode_label("precise"), "精准");
+        assert_eq!(mode_label("x"), "标准");
+        assert_eq!(AiSettings::default().mode, "standard");
+        assert!(AiSettings::default().enabled);
+    }
+
+    #[test]
+    fn fast_mode_one_round_and_authorized() {
+        let mut ai = AiSettings::default();
+        ai.mode = "fast".into();
+        let calls = RefCell::new(0u32);
+        let plan = plan_with(&ai, "sys", "需求", |_, _| {
+            *calls.borrow_mut() += 1;
+            Ok("```dsl\n# 新建\nmkdir \"工作\"\n解释文字\n```".into())
+        })
+        .unwrap();
+        assert_eq!(*calls.borrow(), 1);
+        assert_eq!(plan.mode, "fast");
+        assert_eq!(plan.rounds, 1);
+        assert!(plan.authorized);
+        assert_eq!(plan.plan, "# 新建\nmkdir \"工作\"");
+        assert!(plan.review.contains("快速模式"));
+    }
+
+    #[test]
+    fn standard_mode_generates_and_reviews_once() {
+        let mut ai = AiSettings::default();
+        ai.mode = "standard".into();
+        let calls = RefCell::new(0u32);
+        let plan = plan_with(&ai, "sys", "需求", |sys, user| {
+            let n = {
+                let mut c = calls.borrow_mut();
+                *c += 1;
+                *c
+            };
+            if n == 1 {
+                assert_eq!(sys, "sys");
+                assert_eq!(user, "需求");
+                Ok("mkdir \"工作\"".into())
+            } else {
+                assert!(sys.contains("你现在只做审核"));
+                assert!(user.contains("需求") && user.contains("mkdir \"工作\""));
+                Ok("授权\n计划没问题".into())
+            }
+        })
+        .unwrap();
+        assert_eq!(*calls.borrow(), 2);
+        assert_eq!(plan.rounds, 2);
+        assert!(plan.authorized);
+        assert!(plan.review.contains("授权"));
+        assert!(plan.review.contains("计划没问题"));
+    }
+
+    #[test]
+    fn review_revision_replaces_plan() {
+        let mut ai = AiSettings::default();
+        ai.mode = "standard".into();
+        let calls = RefCell::new(0u32);
+        let plan = plan_with(&ai, "sys", "需求", |_, _| {
+            let n = {
+                let mut c = calls.borrow_mut();
+                *c += 1;
+                *c
+            };
+            if n == 1 {
+                Ok("mkdir \"工作\"".into())
+            } else {
+                Ok("```\nmkdir \"工作\"\nmkdir \"文档\"\n```".into())
+            }
+        })
+        .unwrap();
+        assert_eq!(plan.rounds, 2);
+        assert!(!plan.authorized);
+        assert_eq!(plan.plan, "mkdir \"工作\"\nmkdir \"文档\"");
+    }
+
+    #[test]
+    fn precise_mode_reviews_until_approved() {
+        let mut ai = AiSettings::default();
+        ai.mode = "precise".into();
+        let calls = RefCell::new(0u32);
+        let plan = plan_with(&ai, "sys", "需求", |_, _| {
+            let n = {
+                let mut c = calls.borrow_mut();
+                *c += 1;
+                *c
+            };
+            match n {
+                1 => Ok("mkdir \"工作\"".into()),
+                2 => Ok("mkdir \"工作\"\nmkdir \"文档\"".into()),
+                3 => Ok("**授权**\n修正后可以执行".into()),
+                _ => Ok("不应该再调用".into()),
+            }
+        })
+        .unwrap();
+        assert_eq!(*calls.borrow(), 3);
+        assert_eq!(plan.rounds, 3);
+        assert!(plan.authorized);
+        assert_eq!(plan.plan, "mkdir \"工作\"\nmkdir \"文档\"");
+        assert!(plan.review.contains("授权"));
+    }
+
+    #[test]
+    fn precise_mode_stops_after_three_reviews() {
+        let mut ai = AiSettings::default();
+        ai.mode = "precise".into();
+        let calls = RefCell::new(0u32);
+        let plan = plan_with(&ai, "sys", "需求", |_, _| {
+            let n = {
+                let mut c = calls.borrow_mut();
+                *c += 1;
+                *c
+            };
+            Ok(format!("mkdir \"第{n}版\""))
+        })
+        .unwrap();
+        assert_eq!(*calls.borrow(), 4);
+        assert_eq!(plan.rounds, 4);
+        assert!(!plan.authorized);
+        assert_eq!(plan.plan, "mkdir \"第4版\"");
+    }
+
+    #[test]
+    fn disabled_ai_returns_error() {
+        let mut ai = AiSettings::default();
+        ai.enabled = false;
+        let err = chat(&ai, "s", "u").unwrap_err();
+        assert!(err.contains("AI 智能增强未开启"));
+        let err2 = plan_with(&ai, "s", "u", |_, _| Ok("mkdir \"x\"".into())).unwrap_err();
+        assert_eq!(err2, DISABLED_MSG);
+    }
+}

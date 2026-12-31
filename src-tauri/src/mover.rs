@@ -166,7 +166,7 @@ pub fn perform_moves(
             undone: false,
             undo_message: String::new(),
         };
-        if !src.is_file() {
+        if !src.exists() {
             items.push(record("skipped", "源文件不存在", &dst));
             continue;
         }
@@ -222,7 +222,7 @@ pub fn undo_batch_items(batch: &mut MoveBatch, now: DateTime<Local>) -> UndoResu
         }
         let dst = PathBuf::from(&item.dst);
         let src = PathBuf::from(&item.src);
-        if !dst.is_file() {
+        if !dst.exists() {
             item.undo_message = "目标位置找不到文件".into();
             skipped.push(UndoSkip {
                 path: item.dst.clone(),

@@ -38,6 +38,8 @@ const files = [
   "src/api.ts",
   "src-tauri/src/lib.rs",
   "src-tauri/src/store.rs",
+  "src-tauri/src/ai.rs",
+  "src-tauri/src/dsl.rs",
   "src-tauri/src/archive.rs",
   "src-tauri/src/mover.rs",
   "src-tauri/tauri.conf.json",
@@ -113,7 +115,19 @@ for (const url of [
 ]) {
   check(configTs.includes(url), `其他作品 ${url}`);
 }
-check(!/AI 对话|内置模型|星火/.test(readme), "README 不写 AI 功能");
+check(!/AI 对话|内置模型/.test(readme), "README 不写 AI 对话 / 内置模型");
+check(readme.includes("AI 智能增强") && readme.includes("星火"), "README 写明 AI 智能增强与内置星火");
+const faq = read("docs/FAQ.md");
+check(faq.includes("AI 智能增强") && faq.includes("星火"), "FAQ 写明 AI 智能增强与内置星火");
+const aiRs = read("src-tauri/src/ai.rs");
+const dslRs = read("src-tauri/src/dsl.rs");
+const libRs = read("src-tauri/src/lib.rs");
+check(aiRs.includes("spark-api-open.xf-yun.com") && aiRs.includes("BUILTIN_KEY_BYTES"), "AI 智能增强内置接口是星火且带内置密钥");
+check(aiRs.includes("plan_with") && aiRs.includes("valid_mode") && aiRs.includes("mode_label"), "AI 智能增强有生成 / 复核 / 三档模式");
+check(dslRs.includes("mkdir") && dslRs.includes("rename") && dslRs.includes("move"), "dsl.rs 支持 mkdir / rename / move");
+check(libRs.includes("mod ai;") && libRs.includes("mod dsl;"), "lib.rs 注册 ai / dsl 模块");
+check(read("src/mock.ts").includes('case "ai_plan_tidy"') && read("src/mock.ts").includes('case "ai_apply_tidy"'), "mock 提供 AI 智能增强接口");
+check(read("src/manager.ts").includes('data-act="ai-enhance"') && read("src/settings.ts").includes('data-tab="ai"'), "前端有 AI 智能增强入口和设置页");
 
 // 安全口径：不提供删除文件
 const managerTs = read("src/manager.ts");

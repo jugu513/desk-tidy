@@ -1,17 +1,22 @@
 import { api, onEvent } from "./api";
 import { APP_NAME, APP_VERSION, CHANGELOG, OTHER_WORKS, RELEASES_API, RELEASES_PAGE } from "./config";
 import { applyAppTheme, BOX_COLORS } from "./theme";
-import type { DataUsage, Settings } from "./types";
+import type { AiMode, DataUsage, Settings } from "./types";
 import { $, escapeHtml, formatBytes, iconSvg, modalConfirm, toast } from "./ui";
 import { windowReady } from "./win";
 
-type STab = "general" | "appearance" | "data" | "about";
+type STab = "general" | "ai" | "appearance" | "data" | "about";
+
+function normalizeAiMode(mode: string | undefined): AiMode {
+  return mode === "fast" || mode === "precise" ? mode : "standard";
+}
 
 export async function mountSettings(root: HTMLElement, label: string): Promise<void> {
   let settings: Settings | null = null;
   let usage: DataUsage | null = null;
   let tab: STab = "general";
   let hotkeyErrors: string[] = [];
+  let aiModeDraft: AiMode | null = null;
 
   root.innerHTML = `
     <div class="app-shell settings-shell">
@@ -19,6 +24,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <div class="brand"><span class="brand-mark">${iconSvg("gear", 18)}</span><span>设置</span></div>
         <nav class="nav">
           <button class="nav-item" data-tab="general">通用</button>
+          <button class="nav-item" data-tab="ai">AI 智能增强</button>
           <button class="nav-item" data-tab="appearance">外观</button>
           <button class="nav-item" data-tab="data">数据</button>
           <button class="nav-item" data-tab="about">关于</button>
@@ -62,6 +68,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     if (!settings) return;
     document.querySelectorAll(".nav-item").forEach((el) => el.classList.toggle("active", (el as HTMLElement).dataset.tab === tab));
     if (tab === "general") renderGeneral();
+    if (tab === "ai") renderAi();
     if (tab === "appearance") renderAppearance();
     if (tab === "data") renderData();
     if (tab === "about") renderAbout();
@@ -113,6 +120,39 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <h3>数据</h3>
         <p class="panel-sub">数据目录：<code>${escapeHtml(s.data_dir || usage?.paths.data_dir || "%APPDATA%\\桌面整理")}</code></p>
         <div class="row-actions"><button class="btn" data-go="data">打开数据管理</button></div>
+      </div>`;
+  }
+
+  function renderAi(): void {
+    const s = settings!;
+    const ai = s.ai || { enabled: true, mode: "standard" as AiMode, base_url: "", model: "", api_key: "" };
+    const mode: AiMode = aiModeDraft || normalizeAiMode(ai.mode);
+    content.innerHTML = `
+      <header class="topbar"><div><h1>AI 智能增强</h1><p class="sub">选一个分区盒子，输入整理指令，生成 DSL 计划并复核，确认后执行</p></div></header>
+      <div class="panel">
+        <h3>启用</h3>
+        <label class="switch-row"><div><b>启用 AI 智能增强</b><span>关闭后，管理窗口的「AI 智能增强」会提示先到设置里打开</span></div>
+          <input type="checkbox" id="ai-enabled" ${ai.enabled ? "checked" : ""} /></label>
+      </div>
+      <div class="panel">
+        <h3>模式</h3>
+        <p class="panel-sub">快速=一轮完成；标准=生成后复核一轮（默认）；精准=多轮复核直到通过</p>
+        <div class="seg" id="ai-mode-seg">
+          <button class="seg-btn ${mode === "fast" ? "on" : ""}" data-ai-mode="fast">快速</button>
+          <button class="seg-btn ${mode === "standard" ? "on" : ""}" data-ai-mode="standard">标准</button>
+          <button class="seg-btn ${mode === "precise" ? "on" : ""}" data-ai-mode="precise">精准</button>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>接口</h3>
+        <p class="panel-sub">默认用内置免费模型（讯飞星火 lite），和北风、微信读书个人版共用同一套配置，不用填任何东西就能用。想换成自己的模型，把下面三项填上即可（OpenAI 兼容的 /chat/completions 接口）。</p>
+        <div class="form-grid">
+          <label>接口地址<input type="text" id="ai-base" placeholder="留空用内置：https://spark-api-open.xf-yun.com/v1" value="${escapeHtml(ai.base_url)}" /></label>
+          <label>模型<input type="text" id="ai-model" placeholder="留空用内置：lite" value="${escapeHtml(ai.model)}" /></label>
+          <label>密钥<input type="password" id="ai-key" placeholder="留空用内置密钥" value="${escapeHtml(ai.api_key)}" /></label>
+        </div>
+        <p class="panel-sub">AI 智能增强只做纯文本对话，不读图片；密钥只保存在本机 settings.json，备份和导出时不带密钥。</p>
+        <div class="row-actions"><button class="btn btn-primary" id="save-ai">保存 AI 智能增强设置</button></div>
       </div>`;
   }
 
@@ -314,6 +354,12 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       void save({ conflict_policy: conflictBtn.dataset.conflict as Settings["conflict_policy"] }, "已保存");
       return;
     }
+    const aiModeBtn = t.closest("button[data-ai-mode]") as HTMLElement | null;
+    if (aiModeBtn?.dataset.aiMode) {
+      aiModeDraft = normalizeAiMode(aiModeBtn.dataset.aiMode);
+      root.querySelectorAll("#ai-mode-seg .seg-btn").forEach((el) => el.classList.toggle("on", el === aiModeBtn));
+      return;
+    }
     const colorBtn = t.closest("button.swatch[data-color]") as HTMLElement | null;
     if (colorBtn?.dataset.color) {
       void save({ default_color: colorBtn.dataset.color });
@@ -339,6 +385,34 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       return;
     }
     const id = t.id;
+    if (id === "save-ai") {
+      const enabled = (document.getElementById("ai-enabled") as HTMLInputElement)?.checked ?? true;
+      const base_url = (document.getElementById("ai-base") as HTMLInputElement)?.value.trim() || "";
+      const model = (document.getElementById("ai-model") as HTMLInputElement)?.value.trim() || "";
+      const api_key = (document.getElementById("ai-key") as HTMLInputElement)?.value.trim() || "";
+      const mode: AiMode = aiModeDraft || normalizeAiMode(settings?.ai?.mode);
+      if (base_url && !/^https?:\/\//.test(base_url)) {
+        toast("AI 智能增强接口地址要以 http:// 或 https:// 开头");
+        return;
+      }
+      if (base_url.length > 300) {
+        toast("AI 智能增强接口地址太长");
+        return;
+      }
+      if (model.length > 60) {
+        toast("AI 智能增强模型名太长，最多 60 个字符");
+        return;
+      }
+      if (api_key.length > 200) {
+        toast("AI 智能增强密钥太长");
+        return;
+      }
+      void save({ ai: { enabled, mode, base_url, model, api_key } }, "AI 智能增强设置已保存").then(() => {
+        aiModeDraft = null;
+        render();
+      });
+      return;
+    }
     if (id === "save-hotkeys") {
       void save({ hotkey_toggle_all: (document.getElementById("hk-toggle") as HTMLInputElement).value }, "热键已保存").then(async () => {
         hotkeyErrors = await api.getHotkeyErrors();
@@ -479,7 +553,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
   });
 
   await onEvent("switch-settings-tab", (t: STab) => {
-    if (["general", "appearance", "data", "about"].includes(t)) setTab(t);
+    if (["general", "ai", "appearance", "data", "about"].includes(t)) setTab(t);
   });
   await onEvent("data-changed", async () => {
     usage = await api.dataUsage().catch(() => usage);

@@ -139,6 +139,24 @@ function defaultRules(): T.ArchiveRules {
   };
 }
 
+function defaultAi(): T.AiSettings {
+  return { enabled: true, mode: "standard", base_url: "", model: "", api_key: "" };
+}
+
+function validAiMode(m: any): T.AiMode {
+  return m === "fast" || m === "precise" ? m : "standard";
+}
+
+function normalizeAi(raw: any): T.AiSettings {
+  const ai = { ...defaultAi(), ...(raw || {}) };
+  ai.enabled = ai.enabled !== false;
+  ai.mode = validAiMode(ai.mode);
+  ai.base_url = String(ai.base_url || "").trim();
+  ai.model = String(ai.model || "").trim();
+  ai.api_key = String(ai.api_key || "").trim();
+  return ai;
+}
+
 function defaultSettings(): T.Settings {
   return {
     version: 1,
@@ -157,6 +175,7 @@ function defaultSettings(): T.Settings {
     auto_archive_enabled: false,
     auto_archive_time: "21:00",
     last_auto_archive: null,
+    ai: defaultAi(),
   };
 }
 
@@ -208,6 +227,7 @@ function load(): MockState {
       const parsed = JSON.parse(raw) as MockState;
       const base = seedState();
       parsed.settings = { ...defaultSettings(), ...parsed.settings };
+      parsed.settings.ai = normalizeAi(parsed.settings.ai);
       parsed.rules = { ...defaultRules(), ...parsed.rules };
       if (!Array.isArray(parsed.rules.categories) || parsed.rules.categories.length === 0) parsed.rules.categories = defaultRules().categories;
       parsed.rules.categories = parsed.rules.categories.map((c) => ({
@@ -497,6 +517,300 @@ function mockPaths(): T.PathsInfo {
   };
 }
 
+// ---------- AI 智能增强（浏览器 mock） ----------
+
+function mockAiError(message: string): never {
+  throw new Error(message);
+}
+
+function tokenizeDsl(line: string): string[] {
+  const tokens: string[] = [];
+  let cur = "";
+  let inToken = false;
+  let inQuote = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (inQuote) {
+      if (c === '"') inQuote = false;
+      else if (c === "\\") {
+        const n = line[++i];
+        if (n === '"') cur += '"';
+        else if (n === "\\") cur += "\\";
+        else if (n === "n") cur += "\n";
+        else if (n === "t") cur += "\t";
+        else if (n === undefined) mockAiError("引号里的转义不完整");
+        else cur += "\\" + n;
+      } else cur += c;
+    } else if (c === '"') {
+      inQuote = true;
+      inToken = true;
+    } else if (/\s/.test(c)) {
+      if (inToken) {
+        tokens.push(cur);
+        cur = "";
+        inToken = false;
+      }
+    } else {
+      cur += c;
+      inToken = true;
+    }
+  }
+  if (inQuote) mockAiError("引号没有闭合");
+  if (inToken) tokens.push(cur);
+  return tokens;
+}
+
+interface MockDslOp {
+  op: "mkdir" | "rename" | "move";
+  args: string[];
+  line: number;
+}
+
+function parseMockPlan(plan: string): MockDslOp[] {
+  const ops: MockDslOp[] = [];
+  const lines = String(plan || "").split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    const ln = i + 1;
+    if (!line || line.startsWith("#")) continue;
+    let tokens: string[];
+    try {
+      tokens = tokenizeDsl(line);
+    } catch (e) {
+      mockAiError(`第 ${ln} 行：${(e as Error).message}`);
+    }
+    if (!tokens.length) continue;
+    const op = tokens[0];
+    const args = tokens.slice(1);
+    if (op === "mkdir") {
+      if (args.length !== 1) mockAiError(`第 ${ln} 行：mkdir 需要 1 个文件夹名，例如 mkdir "工作"`);
+      ops.push({ op, args: [args[0]], line: ln });
+    } else if (op === "rename" || op === "move") {
+      if (args.length !== 3 || args[1] !== "->") mockAiError(`第 ${ln} 行：${op} 的写法是 ${op} "旧名" -> "新名"`);
+      ops.push({ op, args: [args[0], args[2]], line: ln });
+    } else {
+      mockAiError(`第 ${ln} 行：不支持的操作「${op}」，只支持 mkdir、rename、move`);
+    }
+  }
+  return ops;
+}
+
+function mockFolderSegments(raw: string): string[] {
+  const t = String(raw || "").trim();
+  if (!t) mockAiError("文件夹名不能为空");
+  if (t.startsWith("/") || t.startsWith("\\") || t.includes(":")) mockAiError("文件夹名不能用绝对路径");
+  const out: string[] = [];
+  for (const part of t.split(/[\\/]+/)) {
+    const seg = part.trim();
+    if (!seg) continue;
+    if (seg === "." || seg.includes("..")) mockAiError("文件夹名不能包含 . 或 ..");
+    const cleaned = sanitizeFolder(seg, "");
+    if (!cleaned) mockAiError(`文件夹名无效：${seg}`);
+    out.push(cleaned);
+  }
+  if (!out.length) mockAiError("文件夹名不能为空");
+  return out;
+}
+
+function mockDirectName(raw: string): string {
+  const t = String(raw || "").trim();
+  if (!t) mockAiError("名称不能为空");
+  if (t.includes("/") || t.includes("\\")) mockAiError("名称不能包含路径分隔符");
+  if (t === "." || t === ".." || t.includes("..")) mockAiError("名称不能包含 . 或 ..");
+  return t;
+}
+
+function ensureMockDirs(s: MockState, baseDir: string, segs: string[], messages: string[], announceExisting: boolean): string {
+  let parentDir = baseDir;
+  let rel = "";
+  for (const seg of segs) {
+    const full = joinPath(parentDir, seg);
+    rel = rel ? `${rel}/${seg}` : seg;
+    const parentArr = s.folders[parentDir] || (s.folders[parentDir] = []);
+    const existing = parentArr.find((e) => e.name.toLowerCase() === seg.toLowerCase());
+    if (existing && !existing.is_dir) mockAiError(`已存在同名文件：${rel}`);
+    if (!existing) {
+      parentArr.push(mkDir(seg, 0, Date.now()));
+      messages.push(`已新建文件夹：${rel}`);
+    } else if (announceExisting) {
+      messages.push(`文件夹已存在：${rel}`);
+    }
+    if (!s.folders[full]) s.folders[full] = [];
+    parentDir = full;
+  }
+  return parentDir;
+}
+
+function mockAiPlan(s: MockState, box: MockBox, instruction: string): T.AiPlan {
+  const ai = normalizeAi(s.settings.ai);
+  const mode = validAiMode(ai.mode);
+  const entries = arrayForDir(s, box.folder) || [];
+  const files = entries.filter((e) => !e.is_dir);
+  const ops: string[] = [];
+
+  if (/新建文件夹|创建文件夹|新建|创建/.test(instruction)) {
+    const m = /(?:新建文件夹|创建文件夹|新建|创建)\s*[「"'《]?([^\s"」'》》，。；;]+)/.exec(instruction);
+    let name = m ? m[1].replace(/文件夹$/, "") : "";
+    if (!name) name = "新文件夹";
+    const line = `mkdir "${name}"`;
+    if (!ops.includes(line)) ops.push(line);
+  }
+
+  if (/重命名|改名|改为|改成/.test(instruction)) {
+    const mentioned = entries.find((e) => instruction.includes(e.name) || (splitName(e.name).stem && instruction.includes(splitName(e.name).stem)));
+    const target = mentioned || files[0] || entries[0];
+    if (target) {
+      const m = /(?:重命名为|重命名成|重命名|改名为|改名|改为|改成)\s*[「"'《]?([^\s"」'》》，。；;]+)/.exec(instruction);
+      let newName = m ? m[1] : "";
+      if (!newName || /重命名|改名|改为|改成/.test(newName)) newName = `新名称`;
+      if (!target.is_dir && extOf(target.name) && !extOf(newName)) newName = `${newName}.${extOf(target.name)}`;
+      ops.push(`rename "${target.name}" -> "${newName}"`);
+    }
+  }
+
+  if (/移到|移动到|整理到|放进|放到|移入|分类/.test(instruction)) {
+    const m = /(?:移动到|移到|整理到|放进|放到|移入|分类到|分类)\s*[「"'《]?([^\s"」'》》，。；;]+)/.exec(instruction);
+    let folder = m ? m[1].replace(/文件夹$/, "") : "";
+    if (!folder || /^(文件夹|文件)$/.test(folder)) folder = "整理";
+    if (files.length) {
+      for (const f of files) {
+        const line = `move "${f.name}" -> "${folder}"`;
+        if (!ops.includes(line)) ops.push(line);
+      }
+    } else if (!ops.some((x) => x.startsWith("mkdir "))) {
+      ops.push(`mkdir "${folder}"`);
+    }
+  }
+
+  if (!ops.length) {
+    if (files.length) {
+      for (const f of files) ops.push(`move "${f.name}" -> "整理"`);
+    } else {
+      ops.push('mkdir "整理"');
+    }
+  }
+
+  const review =
+    mode === "fast"
+      ? "快速模式：直接生成，未做复核"
+      : mode === "precise"
+        ? "精准模式：多轮复核通过，计划可以执行"
+        : "标准模式：已复核，计划可以执行";
+  const rounds = mode === "fast" ? 1 : mode === "precise" ? 3 : 2;
+  return { mode, plan: ops.join("\n"), review, authorized: true, rounds };
+}
+
+function mockAiApply(s: MockState, box: MockBox, plan: string): T.AiApplyResult {
+  const ops = parseMockPlan(plan);
+  if (!ops.length) mockAiError("计划里没有可执行的操作");
+  const root = box.folder;
+  s.folders[root] = s.folders[root] || [];
+  const messages: string[] = [];
+  const records: T.MoveRecord[] = [];
+  const policy = policyOf(s);
+
+  for (const item of ops) {
+    if (item.op === "mkdir") {
+      const segs = mockFolderSegments(item.args[0]);
+      ensureMockDirs(s, root, segs, messages, true);
+      continue;
+    }
+    if (item.op === "rename") {
+      const fromName = mockDirectName(item.args[0]);
+      const toName = mockDirectName(item.args[1]);
+      if (fromName === toName) mockAiError(`第 ${item.line} 行：新旧名称相同`);
+      const arr = s.folders[root];
+      const idx = arr.findIndex((e) => e.name.toLowerCase() === fromName.toLowerCase());
+      if (idx < 0) mockAiError(`找不到要重命名的项目：${fromName}`);
+      if (arr.some((e) => e.name.toLowerCase() === toName.toLowerCase())) mockAiError("目标已存在");
+      const entry = arr[idx];
+      const oldFull = joinPath(root, entry.name);
+      entry.name = toName;
+      entry.modified = nowIso();
+      if (entry.is_dir) {
+        const newFull = joinPath(root, toName);
+        const oldSlash = oldFull.replace(/\\/g, "/") + "/";
+        const oldBack = oldFull.replace(/\//g, "\\") + "\\";
+        const keys = Object.keys(s.folders).filter((k) => k === oldFull || k.startsWith(oldSlash) || k.startsWith(oldBack));
+        for (const k of keys) {
+          const suffix = k.slice(oldFull.length);
+          s.folders[newFull + suffix] = s.folders[k];
+          delete s.folders[k];
+        }
+        if (!s.folders[newFull]) s.folders[newFull] = [];
+      }
+      records.push({ src: oldFull, dst: joinPath(root, toName), status: "moved", message: "", undone: false, undo_message: "" });
+      messages.push(`已重命名：${fromName} → ${toName}`);
+      continue;
+    }
+    // move
+    const fromName = mockDirectName(item.args[0]);
+    const segs = mockFolderSegments(item.args[1]);
+    const arr = s.folders[root];
+    const idx = arr.findIndex((e) => e.name.toLowerCase() === fromName.toLowerCase());
+    if (idx < 0) mockAiError(`找不到要移动的文件：${fromName}`);
+    if (arr[idx].is_dir) mockAiError(`只能移动文件，不能移动文件夹：${fromName}`);
+    const destDir = ensureMockDirs(s, root, segs, messages, false);
+    const destArr = s.folders[destDir] || (s.folders[destDir] = []);
+    const srcPath = joinPath(root, arr[idx].name);
+    const existingIdx = destArr.findIndex((e) => e.name.toLowerCase() === fromName.toLowerCase());
+    if (policy === "skip" && existingIdx >= 0) {
+      records.push({
+        src: srcPath,
+        dst: joinPath(destDir, fromName),
+        status: "skipped",
+        message: "目标已存在，按策略跳过",
+        undone: false,
+        undo_message: "",
+      });
+      messages.push(`跳过：${fromName}（目标已存在，按策略跳过）`);
+      continue;
+    }
+    const [entry] = arr.splice(idx, 1);
+    if (policy === "overwrite" && existingIdx >= 0) {
+      destArr[existingIdx] = { ...entry, name: fromName };
+      records.push({
+        src: srcPath,
+        dst: joinPath(destDir, fromName),
+        status: "moved",
+        message: "已覆盖目标位置同名文件",
+        undone: false,
+        undo_message: "",
+      });
+      messages.push(`已移动：${fromName} → ${segs.join("/")}/${fromName}`);
+    } else {
+      const reserved = new Set(destArr.map((e) => e.name.toLowerCase()));
+      const alloc = policy === "rename" ? allocName(reserved, fromName) : { name: fromName, renamed: false };
+      destArr.push({ ...entry, name: alloc.name });
+      records.push({
+        src: srcPath,
+        dst: joinPath(destDir, alloc.name),
+        status: "moved",
+        message: "",
+        undone: false,
+        undo_message: "",
+      });
+      messages.push(`已移动：${fromName} → ${segs.join("/")}/${alloc.name}`);
+    }
+  }
+
+  if (records.length) {
+    const batch: T.MoveBatch = {
+      id: newBatchId(),
+      kind: "ai",
+      title: `AI 智能增强（${records.length} 项）`,
+      created_at: nowIso(),
+      items: records,
+      undone_at: null,
+    };
+    pushBatch(s, batch);
+  }
+  save(s);
+  emit("boxes-changed");
+  emit("logs-changed");
+  return { messages } satisfies T.AiApplyResult;
+}
+
 export async function mockInvoke(cmd: string, args: Record<string, any>): Promise<any> {
   const s = load();
   switch (cmd) {
@@ -684,6 +998,23 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       emit("logs-changed");
       return batch;
     }
+    case "ai_plan_tidy": {
+      const instruction = String(args.instruction || "").trim();
+      if (!instruction) throw new Error("请先输入整理指令");
+      if (instruction.length > 500) throw new Error("整理指令太长了，最多 500 字");
+      const ai = normalizeAi(s.settings.ai);
+      if (!ai.enabled) throw new Error("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+      const b = s.boxes.find((x) => x.id === args.boxId);
+      if (!b) throw new Error("盒子不存在");
+      if (!String(b.folder || "").trim()) throw new Error("这个盒子还没有设置文件夹");
+      return mockAiPlan(s, b, instruction);
+    }
+    case "ai_apply_tidy": {
+      const b = s.boxes.find((x) => x.id === args.boxId);
+      if (!b) throw new Error("盒子不存在");
+      if (!String(b.folder || "").trim()) throw new Error("这个盒子还没有设置文件夹");
+      return mockAiApply(s, b, String(args.plan || ""));
+    }
     case "get_rules":
       return s.rules;
     case "save_rules": {
@@ -812,6 +1143,13 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       const time = String(next.auto_archive_time || "").trim();
       if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error("自动归档时间请填 HH:MM，例如 21:00");
       next.auto_archive_time = time;
+      const ai = normalizeAi(next.ai);
+      ai.base_url = ai.base_url.replace(/\/+$/, "");
+      if (ai.base_url && !/^https?:\/\//.test(ai.base_url)) throw new Error("AI 智能增强接口地址要以 http:// 或 https:// 开头");
+      if (ai.base_url.length > 300) throw new Error("AI 智能增强接口地址太长");
+      if (ai.model.length > 60) throw new Error("AI 智能增强模型名太长，最多 60 个字符");
+      if (ai.api_key.length > 200) throw new Error("AI 智能增强密钥太长");
+      next.ai = ai;
       s.settings = next;
       save(s);
       emit("settings-changed", s.settings);
