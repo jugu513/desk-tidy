@@ -469,7 +469,7 @@ impl Store {
 
     pub fn execute_archive(&mut self, items: Vec<ArchiveItem>) -> Result<MoveBatch, String> {
         let n = items.len();
-        self.execute_archive_with_title(items, &format!("一键归档（{n} 个文件）"))
+        self.execute_archive_with_title(items, &format!("归档（{n} 个文件）"))
     }
 
     /// 自动归档：规则相同，批次标题不同
@@ -814,15 +814,15 @@ impl Store {
             return Err("为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）".into());
         }
         if s.ai.base_url.chars().count() > 300 {
-            return Err("AI 智能增强接口地址太长".into());
+            return Err("接口地址太长".into());
         }
         s.ai.model = s.ai.model.trim().to_string();
         if s.ai.model.chars().count() > 60 {
-            return Err("AI 智能增强模型名太长，最多 60 个字符".into());
+            return Err("模型名太长，最多 60 个字符".into());
         }
         s.ai.api_key = s.ai.api_key.trim().to_string();
         if s.ai.api_key.chars().count() > 200 {
-            return Err("AI 智能增强密钥太长".into());
+            return Err("密钥太长".into());
         }
         self.settings = s;
         self.save_settings_file()?;

@@ -167,6 +167,44 @@ const allFe = managerTs + boxTs + read("src/settings.ts");
 check(!/deleteFile|remove_file.*desktop|删除文件/.test(allFe.replace(/不删除文件/g, "")), "前端没有删除文件功能");
 check(/只移动|不删除/.test(managerTs), "管理窗口写明只移动不删除");
 
+// 界面统一与文案精修
+const stylesCss = read("src/styles.css");
+check(
+  stylesCss.includes('"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Segoe UI", system-ui, -apple-system, sans-serif') &&
+    stylesCss.includes('--font-mono: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace'),
+  "样式统一字体栈与等宽字体",
+);
+check(
+  stylesCss.includes("--radius-sm: 6px") && stylesCss.includes("--radius: 10px") && stylesCss.includes("--radius-lg: 12px") &&
+    stylesCss.includes("--shadow-sm:") && stylesCss.includes("--shadow:") && stylesCss.includes("--shadow-modal:"),
+  "样式统一圆角与阴影变量",
+);
+check(stylesCss.includes("::-webkit-scrollbar") && stylesCss.includes("scrollbar-width: thin"), "样式统一滚动条");
+check(
+  stylesCss.includes(".btn:focus-visible") || stylesCss.includes("button:focus-visible"),
+  "按钮和输入统一 focus-visible",
+);
+check(
+  stylesCss.includes(".modal-mask") && stylesCss.includes("padding: 16px") && stylesCss.includes("width: min(420px, calc(100vw - 32px))"),
+  "弹窗遮罩与宽度统一",
+);
+check(stylesCss.includes(".ai-modal { width: min(520px, calc(100vw - 32px)); }") && stylesCss.includes("font-family: var(--font-mono)"), "AI 弹窗与计划区样式统一");
+check(
+  managerTs.includes("策略：${aiChoiceLabel(plan.choice)} · ${plan.rounds} 轮") &&
+    managerTs.includes('plan.authorized ? "检查通过" : "需确认"') &&
+    managerTs.includes("还没有操作记录。") &&
+    !managerTs.includes("AI 判定"),
+  "AI 弹窗显示「策略：xxx · N 轮」与「检查通过 / 需确认」",
+);
+check(managerTs.includes("选一个盒子，输入整理要求。确认计划后执行，只整理该盒子内文件，不删除，可撤回。"), "AI 弹窗说明简短平实");
+const disabledMsg = "AI 智能增强未开启，请先到设置里开启";
+check(
+  aiRs.includes(disabledMsg) && mockTs.includes(disabledMsg) && managerTs.includes(disabledMsg) && settingsTs.includes(disabledMsg),
+  "未开启提示在 Rust / mock / 前端统一",
+);
+check(settingsTs.includes(">保存设置</button>") && !settingsTs.includes("保存 AI 智能增强设置"), "设置页保存按钮文案简短");
+check(readme.includes("检查通过") && readme.includes("需确认") && faq.includes("检查通过") && faq.includes("需确认"), "文档同步复核标签文案");
+
 // 脚本语法
 for (const f of ["dev/check.mjs", "dev/ui-test.mjs"]) {
   const r = spawnSync(process.execPath, ["--check", join(root, f)], { encoding: "utf8" });

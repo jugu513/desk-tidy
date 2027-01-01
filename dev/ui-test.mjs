@@ -60,6 +60,13 @@ try {
   await page.goto(`${BASE}/?view=manager`);
   await page.waitForSelector(".box-item");
   await page.evaluate(() => localStorage.setItem("desktidy-mock-no-popup", "1"));
+  const baseStyle = await page.evaluate(() => {
+    const body = getComputedStyle(document.body);
+    const btn = getComputedStyle(document.querySelector(".side-foot .btn"));
+    return { font: body.fontFamily, size: body.fontSize, lh: body.lineHeight, btnH: btn.height, btnR: btn.borderRadius };
+  });
+  check(baseStyle.font.includes("Microsoft YaHei UI") && baseStyle.size === "14px" && baseStyle.lh === "21px", "统一字体栈与正文 14px / 1.5");
+  check(baseStyle.btnH === "32px" && baseStyle.btnR === "8px", "按钮统一 32px 高、8px 圆角");
   check((await page.locator(".box-item").count()) === 2, "管理窗口显示 2 个示例盒子");
   check((await page.locator(".box-item strong").first().textContent()) === "工作", "第一个盒子名称是 工作");
   check((await page.locator(".box-item .box-path").first().textContent()).includes("Desktop\\工作"), "盒子显示文件夹路径");
@@ -330,6 +337,15 @@ try {
   await page.click('[data-act="ai-enhance"]');
   await page.waitForSelector(".ai-modal");
   check((await page.locator(".ai-modal h3").textContent()) === "AI 智能增强", "打开 AI 智能增强弹窗");
+  check((await page.locator(".ai-tip").textContent()).includes("选一个盒子，输入整理要求"), "AI 弹窗说明简短平实");
+  await page.waitForFunction(() => (document.querySelector(".ai-history-list")?.textContent || "").includes("还没有操作记录。"));
+  check(true, "AI 操作记录为空时提示简短");
+  const modalStyle = await page.evaluate(() => {
+    const el = document.querySelector(".ai-modal");
+    const cs = getComputedStyle(el);
+    return { width: el.getBoundingClientRect().width, radius: cs.borderRadius };
+  });
+  check(modalStyle.width <= 520 && modalStyle.radius === "12px", "AI 弹窗宽度不超过 520px、圆角 12px");
   check(await page.evaluate(() => document.activeElement?.classList.contains("ai-box")), "AI 弹窗打开聚焦首个可聚焦元素");
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.querySelectorAll(".ai-modal").length === 0);
@@ -343,9 +359,10 @@ try {
   await page.waitForFunction(() => (document.querySelector(".ai-plan")?.textContent || "").includes("mkdir"));
   const plan1 = await page.locator(".ai-plan").textContent();
   check(plan1.includes('mkdir "工作"'), "AI 智能增强生成 mkdir 计划");
-  check((await page.locator(".ai-review").textContent()).includes("已授权"), "AI 智能增强显示复核授权");
+  check((await page.locator(".ai-review").textContent()).includes("检查通过"), "AI 智能增强显示检查通过");
+  check(await page.locator(".ai-review.pass").count() === 1, "复核状态只用文字色区分");
   const choice1 = await page.locator(".ai-choice").textContent();
-  check(choice1.includes("AI 判定：新建文件夹并把文件移进去") && choice1.includes("共 3 轮"), "AI 智能增强显示策略判定和含选择轮的轮数");
+  check(choice1.includes("策略：新建文件夹并把文件移进去") && choice1.includes("3 轮"), "AI 智能增强显示策略和含选择轮的轮数");
   await page.click(".ai-confirm");
   await page.waitForFunction((k) => {
     const s = JSON.parse(localStorage.getItem(k));
@@ -365,7 +382,7 @@ try {
   await page.waitForFunction(() => (document.querySelector(".ai-plan")?.textContent || "").includes("move"));
   const plan2 = await page.locator(".ai-plan").textContent();
   check(plan2.includes('move "周报.docx" -> "文档"'), "AI 智能增强生成 move 计划");
-  check((await page.locator(".ai-choice").textContent()).includes("AI 判定：按文件类型分类移动到对应子文件夹"), "AI 智能增强判定 tidy 策略");
+  check((await page.locator(".ai-choice").textContent()).includes("策略：按文件类型分类移动到对应子文件夹"), "AI 智能增强显示 tidy 策略");
   await page.click(".ai-confirm");
   await page.waitForFunction((k) => {
     const s = JSON.parse(localStorage.getItem(k));
@@ -447,6 +464,9 @@ try {
   // AI 智能增强设置：三档模式保存
   await settings.click('.nav-item[data-tab="ai"]');
   await settings.waitForSelector("#ai-mode-seg");
+  check((await settings.locator("#save-ai").textContent()) === "保存设置", "AI 设置页保存按钮叫「保存设置」");
+  const aiPanelText = await settings.locator("#content").textContent();
+  check(aiPanelText.includes("启用") && aiPanelText.includes("不读图片") && aiPanelText.includes("备份和导出时不带密钥"), "AI 设置页保留必要说明");
   check((await settings.locator("#ai-mode-seg .seg-btn.on").textContent()) === "标准", "AI 智能增强默认标准模式");
   await settings.click('[data-ai-mode="precise"]');
   await settings.click("#save-ai");

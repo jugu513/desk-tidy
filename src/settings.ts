@@ -128,10 +128,10 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     const ai = s.ai || { enabled: true, mode: "standard" as AiMode, base_url: "", model: "", api_key: "" };
     const mode: AiMode = aiModeDraft || normalizeAiMode(ai.mode);
     content.innerHTML = `
-      <header class="topbar"><div><h1>AI 智能增强</h1><p class="sub">选一个分区盒子，输入整理指令，生成 DSL 计划并复核，确认后执行</p></div></header>
+      <header class="topbar"><div><h1>AI 智能增强</h1><p class="sub">选盒子、输入整理要求，生成计划并检查，确认后执行</p></div></header>
       <div class="panel">
         <h3>启用</h3>
-        <label class="switch-row"><div><b>启用 AI 智能增强</b><span>关闭后，管理窗口的「AI 智能增强」会提示先到设置里打开</span></div>
+        <label class="switch-row"><div><b>启用</b><span>关闭后，管理窗口点「AI 智能增强」会提示「AI 智能增强未开启，请先到设置里开启」</span></div>
           <input type="checkbox" id="ai-enabled" ${ai.enabled ? "checked" : ""} /></label>
       </div>
       <div class="panel">
@@ -145,14 +145,14 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       </div>
       <div class="panel">
         <h3>接口</h3>
-        <p class="panel-sub">默认用内置免费模型（讯飞星火 lite），和北风、微信读书个人版共用同一套配置，不用填任何东西就能用。想换成自己的模型，把下面三项填上即可（OpenAI 兼容的 /chat/completions 接口）。</p>
+        <p class="panel-sub">默认用内置免费模型（讯飞星火 lite），和北风、微信读书个人版共用同一套配置，留空即可。换自己的模型时填下面三项（OpenAI 兼容的 /chat/completions 接口）。</p>
         <div class="form-grid">
           <label>接口地址<input type="text" id="ai-base" placeholder="留空用内置：https://spark-api-open.xf-yun.com/v1" value="${escapeHtml(ai.base_url)}" /></label>
           <label>模型<input type="text" id="ai-model" placeholder="留空用内置：lite" value="${escapeHtml(ai.model)}" /></label>
           <label>密钥<input type="password" id="ai-key" placeholder="留空用内置密钥" value="${escapeHtml(ai.api_key)}" /></label>
         </div>
-        <p class="panel-sub">AI 智能增强只做纯文本对话，不读图片；密钥只保存在本机 settings.json，备份和导出时不带密钥。</p>
-        <div class="row-actions"><button class="btn btn-primary" id="save-ai">保存 AI 智能增强设置</button></div>
+        <p class="panel-sub">只做纯文本，不读图片；密钥只保存在本机 settings.json，备份和导出时不带密钥。</p>
+        <div class="row-actions"><button class="btn btn-primary" id="save-ai">保存设置</button></div>
       </div>`;
   }
 
@@ -234,7 +234,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <div class="toolbar"><button class="btn" id="check-update">检查更新</button></div></header>
       <div class="panel">
         <h3>${APP_NAME}</h3>
-        <p class="panel-sub">桌面分区盒子和一键归档。只移动文件，不删除文件；每次移动都记日志，可以整批撤销。不联网也能用。</p>
+        <p class="panel-sub">桌面分区盒子和归档。只移动文件，不删除文件；每次移动都记日志，可以整批撤销。不联网也能用。</p>
         <div class="update-result" id="update-result"></div>
       </div>
       <div class="panel">
@@ -396,18 +396,18 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         return;
       }
       if (base_url.length > 300) {
-        toast("AI 智能增强接口地址太长");
+        toast("接口地址太长");
         return;
       }
       if (Array.from(model).length > 60) {
-        toast("AI 智能增强模型名太长，最多 60 个字符");
+        toast("模型名太长，最多 60 个字符");
         return;
       }
       if (Array.from(api_key).length > 200) {
-        toast("AI 智能增强密钥太长");
+        toast("密钥太长");
         return;
       }
-      void save({ ai: { enabled, mode, base_url, model, api_key } }, "AI 智能增强设置已保存").then(() => {
+      void save({ ai: { enabled, mode, base_url, model, api_key } }, "设置已保存").then(() => {
         aiModeDraft = null;
         render();
       });

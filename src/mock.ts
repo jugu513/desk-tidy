@@ -1052,19 +1052,19 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     }
     case "ai_plan_tidy": {
       const instruction = String(args.instruction || "").trim();
-      if (!instruction) throw new Error("请先输入整理指令");
-      if (instruction.length > 500) throw new Error("整理指令太长了，最多 500 字");
+      if (!instruction) throw new Error("先输入整理指令");
+      if (instruction.length > 500) throw new Error("整理指令太长，最多 500 字");
       const ai = normalizeAi(s.settings.ai);
-      if (!ai.enabled) throw new Error("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+      if (!ai.enabled) throw new Error("AI 智能增强未开启，请先到设置里开启");
       const b = s.boxes.find((x) => x.id === args.boxId);
       if (!b) throw new Error("盒子不存在");
-      if (!String(b.folder || "").trim()) throw new Error("这个盒子还没有设置文件夹");
+      if (!String(b.folder || "").trim()) throw new Error("这个盒子还没设置文件夹");
       return mockAiPlan(s, b, instruction);
     }
     case "ai_apply_tidy": {
       const b = s.boxes.find((x) => x.id === args.boxId);
       if (!b) throw new Error("盒子不存在");
-      if (!String(b.folder || "").trim()) throw new Error("这个盒子还没有设置文件夹");
+      if (!String(b.folder || "").trim()) throw new Error("这个盒子还没设置文件夹");
       return mockAiApply(s, b, String(args.instruction || ""), args.plan);
     }
     case "ai_history_list":
@@ -1210,7 +1210,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         reserved.add(alloc.name.toLowerCase());
         records.push({ src: it.src, dst: joinPath(dstDir, alloc.name), status: "moved", message: "", undone: false, undo_message: "" });
       }
-      const batch: T.MoveBatch = { id: newBatchId(), kind: "archive", title: `一键归档（${items.length} 个文件）`, created_at: nowIso(), items: records, undone_at: null };
+      const batch: T.MoveBatch = { id: newBatchId(), kind: "archive", title: `归档（${items.length} 个文件）`, created_at: nowIso(), items: records, undone_at: null };
       pushBatch(s, batch);
       save(s);
       emit("boxes-changed");
@@ -1257,9 +1257,9 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       const ai = normalizeAi(next.ai);
       ai.base_url = ai.base_url.replace(/\/+$/, "");
       if (!validAiBaseUrl(ai.base_url)) throw new Error(AI_BASE_URL_ERROR);
-      if (ai.base_url.length > 300) throw new Error("AI 智能增强接口地址太长");
-      if (Array.from(ai.model).length > 60) throw new Error("AI 智能增强模型名太长，最多 60 个字符");
-      if (Array.from(ai.api_key).length > 200) throw new Error("AI 智能增强密钥太长");
+      if (ai.base_url.length > 300) throw new Error("接口地址太长");
+      if (Array.from(ai.model).length > 60) throw new Error("模型名太长，最多 60 个字符");
+      if (Array.from(ai.api_key).length > 200) throw new Error("密钥太长");
       next.ai = ai;
       s.settings = next;
       save(s);

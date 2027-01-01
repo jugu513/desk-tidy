@@ -24,7 +24,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         <div class="brand"><span class="brand-mark">${iconSvg("box", 18)}</span><span>桌面整理</span></div>
         <nav class="nav">
           <button class="nav-item" data-tab="boxes">${iconSvg("box", 15)}<span>分区盒子</span></button>
-          <button class="nav-item" data-tab="archive">${iconSvg("archive", 15)}<span>一键归档</span></button>
+          <button class="nav-item" data-tab="archive">${iconSvg("archive", 15)}<span>归档</span></button>
           <button class="nav-item" data-tab="logs">${iconSvg("logs", 15)}<span>移动日志</span></button>
         </nav>
         <div class="side-foot">
@@ -203,7 +203,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     if (choice === "folder") return "新建文件夹并把文件移进去";
     if (choice === "rename") return "重命名文件";
     if (choice === "tidy") return "按文件类型分类移动到对应子文件夹";
-    return "智能整理";
+    return "整理";
   }
 
   function clipText(text: string, max: number): string {
@@ -222,7 +222,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     wrap.innerHTML = `
       <div class="modal-box modal-form ai-modal" role="dialog" aria-modal="true">
         <h3>AI 智能增强</h3>
-        <p class="ai-tip">选一个分区盒子，输入整理指令，AI 智能增强生成 DSL 计划并复核，确认后才会执行。只整理所选盒子里的文件，移动和重命名写入移动日志，可以撤销；不删除任何文件。</p>
+        <p class="ai-tip">选一个盒子，输入整理要求。确认计划后执行，只整理该盒子内文件，不删除，可撤回。</p>
         <label>选择盒子<select class="ai-box" ${boxes.length ? "" : "disabled"}>${boxOptions || `<option value="">（还没有分区盒子）</option>`}</select></label>
         <label>整理指令<input type="text" class="ai-input" maxlength="500" placeholder="例如：把文件整理到 文档 文件夹" ${enabled ? "" : "disabled"} /></label>
         <div class="ai-examples">示例：
@@ -231,7 +231,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           <button type="button" class="ai-example" data-example="把第一个文件重命名为 新名字">把第一个文件重命名为 新名字</button>
         </div>
         <p class="ai-mode">当前模式：${escapeHtml(aiModeLabel(ai.mode))}</p>
-        <div class="ai-err ${enabled ? "hidden" : ""}">${enabled ? "" : "AI 智能增强未开启，请到 设置 → AI 智能增强 打开"}</div>
+        <div class="ai-err ${enabled ? "hidden" : ""}">${enabled ? "" : "AI 智能增强未开启，请先到设置里开启"}</div>
         <div class="ai-result hidden">
           <div class="ai-choice"></div>
           <div class="ai-section"><b>计划</b><pre class="ai-plan"></pre></div>
@@ -294,7 +294,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
               </div>`;
             })
             .join("")
-        : `<div class="muted-line">还没有操作记录</div>`;
+        : `<div class="muted-line">还没有操作记录。</div>`;
     }
     async function refreshHistory(): Promise<void> {
       try {
@@ -313,7 +313,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     }
     const submitPlan = () => {
       if (!enabled) {
-        showErr("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+        showErr("AI 智能增强未开启，请先到设置里开启");
         return;
       }
       const boxId = boxSel?.value || "";
@@ -335,9 +335,11 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           if (closed) return;
           current = plan;
           resultEl.classList.remove("hidden");
-          choiceEl.textContent = `AI 判定：${aiChoiceLabel(plan.choice)} · 共 ${plan.rounds} 轮`;
+          choiceEl.textContent = `策略：${aiChoiceLabel(plan.choice)} · ${plan.rounds} 轮`;
           planEl.textContent = plan.plan || "（没有可执行的操作）";
-          reviewEl.textContent = `${plan.authorized ? "已授权" : "待确认"} · ${plan.review}`;
+          reviewEl.classList.toggle("pass", plan.authorized);
+          reviewEl.classList.toggle("warn", !plan.authorized);
+          reviewEl.textContent = `${plan.authorized ? "检查通过" : "需确认"} · ${plan.review}`;
           confirmBtn.disabled = !plan.plan.trim();
           genBtn.disabled = false;
           genBtn.textContent = "生成计划";
@@ -425,6 +427,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     boxSel?.addEventListener("change", () => {
       current = null;
       resultEl.classList.add("hidden");
+      reviewEl.classList.remove("pass", "warn");
       confirmBtn.disabled = true;
       clearErr();
     });
@@ -437,7 +440,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     void refreshHistory();
   }
 
-  // ---------- 一键归档 ----------
+  // ---------- 归档 ----------
 
   function policyLabel(p: string | undefined): string {
     if (p === "overwrite") return "覆盖目标";
@@ -491,7 +494,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           ? "目标位置已有同名文件时，这个文件不动。"
           : "目标重名时自动加 (1)(2)，两个文件都保留。";
     return `
-      <header class="topbar"><div><h1>一键归档</h1><p class="sub">按扩展名、修改时间和文件名条件把桌面文件收进文件夹。先预览，确认后才移动；只移动，不删除。</p></div></header>
+      <header class="topbar"><div><h1>归档</h1><p class="sub">按扩展名、修改时间和文件名条件把桌面文件收进文件夹。先预览，确认后才移动；只移动，不删除。</p></div></header>
       <div class="panel">
         <h3>规则</h3>
         <p class="panel-sub">默认只处理桌面和公共桌面里的文件，不移动文件夹，不碰 desktop.ini 这类系统文件。每条分类可以再加条件：关键词、正则、大小范围、修改天数；条件都满足才归到这一类。</p>
