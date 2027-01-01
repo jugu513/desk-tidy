@@ -324,12 +324,20 @@ try {
   await page.waitForFunction(() => document.querySelectorAll(".pv-table tbody tr").length === 12);
   check(true, "移除额外目录后恢复 12 个文件");
 
-  // 5.3 AI 智能增强：生成计划、复核授权、确认执行
+  // 5.3 AI 智能增强：Esc 关闭、生成计划、复核授权、确认执行后弹窗保持打开
   await page.click('.nav-item[data-tab="boxes"]');
   await page.waitForSelector('[data-act="ai-enhance"]');
   await page.click('[data-act="ai-enhance"]');
   await page.waitForSelector(".ai-modal");
   check((await page.locator(".ai-modal h3").textContent()) === "AI 智能增强", "打开 AI 智能增强弹窗");
+  check(await page.evaluate(() => document.activeElement?.classList.contains("ai-box")), "AI 弹窗打开聚焦首个可聚焦元素");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.querySelectorAll(".ai-modal").length === 0);
+  check(true, "AI 弹窗按 Escape 关闭");
+  check(await page.evaluate(() => document.activeElement?.getAttribute("data-act") === "ai-enhance"), "关闭 AI 弹窗后还原焦点");
+
+  await page.click('[data-act="ai-enhance"]');
+  await page.waitForSelector(".ai-modal");
   await page.fill(".ai-input", "新建文件夹 工作");
   await page.click(".ai-generate");
   await page.waitForFunction(() => (document.querySelector(".ai-plan")?.textContent || "").includes("mkdir"));
@@ -337,13 +345,18 @@ try {
   check(plan1.includes('mkdir "工作"'), "AI 智能增强生成 mkdir 计划");
   check((await page.locator(".ai-review").textContent()).includes("已授权"), "AI 智能增强显示复核授权");
   const choice1 = await page.locator(".ai-choice").textContent();
-  check(choice1.includes("AI 判定：新建文件夹并把文件移进去") && choice1.includes("轮"), "AI 智能增强显示策略判定和轮数");
+  check(choice1.includes("AI 判定：新建文件夹并把文件移进去") && choice1.includes("共 3 轮"), "AI 智能增强显示策略判定和含选择轮的轮数");
   await page.click(".ai-confirm");
   await page.waitForFunction((k) => {
     const s = JSON.parse(localStorage.getItem(k));
     return (s.folders["C:\\Users\\你\\Desktop\\工作"] || []).some((f) => f.name === "工作" && f.is_dir);
   }, KEY);
-  check((await page.locator(".ai-modal").count()) === 0, "确认执行后关闭弹窗");
+  await page.waitForSelector(".ai-history-item.highlight");
+  check((await page.locator(".ai-modal").count()) === 1, "确认执行后弹窗保持打开");
+  const firstHistory = await page.locator(".ai-history-item").first().textContent();
+  check(firstHistory.includes("已新建文件夹") && firstHistory.includes("可撤回"), "执行后最新操作记录可见并高亮");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.querySelectorAll(".ai-modal").length === 0);
 
   await page.click('[data-act="ai-enhance"]');
   await page.waitForSelector(".ai-modal");
@@ -358,6 +371,8 @@ try {
     const s = JSON.parse(localStorage.getItem(k));
     return (s.folders["C:\\Users\\你\\Desktop\\工作\\文档"] || []).length >= 1;
   }, KEY);
+  await page.waitForFunction(() => document.querySelectorAll(".ai-history-item").length === 2 && !!document.querySelector(".ai-history-item.highlight"));
+  check((await page.locator(".ai-modal").count()) === 1, "第二次执行后弹窗仍保持打开");
   const afterAi = await page.evaluate((k) => {
     const s = JSON.parse(localStorage.getItem(k));
     const boxArr = s.folders["C:\\Users\\你\\Desktop\\工作"] || [];
@@ -367,13 +382,11 @@ try {
   check(afterAi.docNames.includes("周报.docx") && !afterAi.boxNames.includes("周报.docx"), "AI 智能增强移动文件到 文档 文件夹");
   check(afterAi.batch.kind === "ai" && afterAi.batch.title.includes("AI 智能增强"), "AI 智能增强写入移动日志");
 
-  // 5.4 AI 操作记录与撤回
-  await page.click('[data-act="ai-enhance"]');
-  await page.waitForSelector(".ai-modal");
-  await page.waitForSelector(".ai-history-item");
+  // 5.4 AI 操作记录与撤回（弹窗保持打开）
   check((await page.locator(".ai-history-item").count()) === 2, "AI 操作记录显示 2 条");
   const historyText = await page.locator(".ai-history-list").textContent();
   check(historyText.includes("可撤回") && historyText.includes("把文件整理到 文档 文件夹"), "操作记录显示指令摘要和可撤回状态");
+  check(historyText.includes("已移动"), "操作记录显示执行消息");
   await page.locator(".ai-history-item").first().locator("[data-history-undo]").click();
   await page.waitForFunction(
     (k) => {
@@ -403,6 +416,7 @@ try {
   });
   check(true, "AI 操作记录界面显示已撤回");
   await page.click('.ai-modal [data-v="cancel"]');
+  await page.waitForFunction(() => document.querySelectorAll(".ai-modal").length === 0);
 
   // 6. 设置窗口
   const settings = await ctx.newPage();
@@ -444,6 +458,16 @@ try {
   await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.ai.mode === "standard", KEY);
   check(true, "AI 智能增强切回标准模式并保存");
   await settings.waitForTimeout(120);
+  await settings.fill("#ai-base", "http://example.com/v1");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(100);
+  const baseErrToast = (await settings.locator("#app-toast").textContent()) || "";
+  check(baseErrToast.includes("为了安全") && baseErrToast.includes("https://"), "设置页拒绝非 https 接口地址");
+  const badBaseSaved = await settings.evaluate((k) => JSON.parse(localStorage.getItem(k)).settings.ai.base_url, KEY);
+  check(badBaseSaved === "", "非法接口地址没有写入设置");
+  await settings.fill("#ai-base", "");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(100);
 
   await settings.click('.nav-item[data-tab="appearance"]');
   await settings.waitForSelector("#theme-seg");

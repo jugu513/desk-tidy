@@ -160,6 +160,19 @@ pub struct Store {
     pub ai_history: AiHistoryFile,
 }
 
+/// AI 接口地址安全规则：留空用内置；否则只允许 https://，本机调试允许 http://localhost 或 http://127.0.0.1（可带端口/路径）。
+fn valid_ai_base_url(url: &str) -> bool {
+    if url.is_empty() || url.starts_with("https://") {
+        return true;
+    }
+    for host in ["http://localhost", "http://127.0.0.1"] {
+        if let Some(rest) = url.strip_prefix(host) {
+            return rest.is_empty() || rest.starts_with(':') || rest.starts_with('/');
+        }
+    }
+    false
+}
+
 impl Store {
     pub fn load() -> Store {
         let root = paths::root_dir();
@@ -797,10 +810,8 @@ impl Store {
         }
         s.ai.mode = crate::ai::valid_mode(&s.ai.mode);
         s.ai.base_url = s.ai.base_url.trim().trim_end_matches('/').to_string();
-        if !s.ai.base_url.is_empty()
-            && !(s.ai.base_url.starts_with("http://") || s.ai.base_url.starts_with("https://"))
-        {
-            return Err("AI 智能增强接口地址要以 http:// 或 https:// 开头".into());
+        if !valid_ai_base_url(&s.ai.base_url) {
+            return Err("为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）".into());
         }
         if s.ai.base_url.chars().count() > 300 {
             return Err("AI 智能增强接口地址太长".into());
@@ -1747,6 +1758,47 @@ mod tests {
                 ..Default::default()
             })
             .is_err());
+        // 明文 http 只允许本机调试，其他 http:// 地址拒绝
+        let err = store
+            .update_settings(Settings {
+                ai: AiSettings {
+                    base_url: "http://example.com/v1".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(err, "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）");
+        assert!(store
+            .update_settings(Settings {
+                ai: AiSettings {
+                    base_url: "http://localhost.evil.com/v1".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .is_err());
+        assert!(store
+            .update_settings(Settings {
+                ai: AiSettings {
+                    base_url: "http://127.0.0.10/v1".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .is_err());
+        for ok in ["http://localhost:8080/v1", "http://127.0.0.1:8000", "https://api.example.com/v1"] {
+            let saved = store
+                .update_settings(Settings {
+                    ai: AiSettings {
+                        base_url: ok.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(saved.ai.base_url, ok);
+        }
         assert!(store
             .update_settings(Settings {
                 ai: AiSettings {

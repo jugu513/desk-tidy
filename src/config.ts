@@ -1,6 +1,15 @@
 export const APP_NAME = "桌面整理";
 export const APP_VERSION = "0.1.0";
 
+export const AI_BASE_URL_ERROR = "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
+
+export function validAiBaseUrl(raw: string): boolean {
+  const url = raw.trim();
+  if (!url) return true;
+  if (/^https:\/\//.test(url)) return true;
+  return /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(url);
+}
+
 export const GITHUB_REPO = "jugu513/desk-tidy";
 export const RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 export const RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
@@ -29,6 +38,8 @@ export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
       "AI 智能增强：选一个分区盒子输入整理指令，生成 DSL 计划（新建文件夹、重命名、移动到子文件夹）并复核授权，确认后执行；三档模式，默认内置讯飞星火 lite，可换自己的接口；只整理盒子内文件，移动和重命名写入移动日志可撤销",
       "AI 智能增强操作留痕与撤回：严格选择 folder / rename / tidy 策略，输出不合要求会轮询重试并校验计划；每次执行写入 ai-history.json，可在操作记录里一键撤回移动/重命名并清理新建的空文件夹",
       "托盘菜单、全局热键 Ctrl+Alt+D、开机自启、每日备份、导出导入、主题",
+      "AI 智能增强安全加固：内置密钥只发给内置接口，自定义接口地址必须填写自己的密钥和模型；接口地址只允许 https://（本机调试可用 http://localhost 或 http://127.0.0.1）；盒子名称、文件清单和整理指令等用户数据用 <data> 包裹并转义结束标签，提示词声明只作为待处理内容",
+      "AI 智能增强体验与留痕：执行成功后弹窗保持打开并刷新、滚动高亮最新操作记录，支持 Esc 关闭和焦点还原；轮数计入策略选择尝试；重复撤回返回明确错误；不可撤回记录显示说明",
     ],
   },
 ];

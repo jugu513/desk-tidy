@@ -1,1 +1,1 @@
-942e44dd9076703aac09e658306b8364759dbcff4c2efa97ce56553c89f2d9ea  DeskTidy_0.1.0_win64_portable.zip
+869cd57c6392554d05f238c9ff6e816a0a34956e2fa15c490bb74fae22d2a7b1  DeskTidy_0.1.0_win64_portable.zip

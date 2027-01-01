@@ -35,6 +35,47 @@ export function toast(message: string, ms = 2400): void {
   toastTimer = window.setTimeout(() => node?.classList.remove("show"), ms);
 }
 
+const modalStack: Array<{ wrap: HTMLElement; close: () => void }> = [];
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
+function onModalKeydown(e: KeyboardEvent): void {
+  if (e.key !== "Escape" || !modalStack.length) return;
+  const top = modalStack[modalStack.length - 1];
+  if (!top.wrap.isConnected) {
+    modalStack.pop();
+    if (!modalStack.length) document.removeEventListener("keydown", onModalKeydown);
+    return;
+  }
+  e.preventDefault();
+  top.close();
+}
+
+/// 挂载模态框：Esc 关闭、打开时聚焦首个可聚焦元素、关闭后还原焦点；返回幂等的关闭函数。
+export function openModal(wrap: HTMLElement, onClose?: () => void): () => void {
+  const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  document.body.appendChild(wrap);
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    const idx = modalStack.findIndex((m) => m.wrap === wrap);
+    if (idx >= 0) modalStack.splice(idx, 1);
+    if (!modalStack.length) document.removeEventListener("keydown", onModalKeydown);
+    wrap.remove();
+    if (prev && prev.isConnected) prev.focus();
+    onClose?.();
+  };
+  modalStack.push({ wrap, close });
+  if (modalStack.length === 1) document.addEventListener("keydown", onModalKeydown);
+  const first = wrap.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) || wrap.querySelector<HTMLElement>(".modal-box");
+  if (first) {
+    if (!/^(BUTTON|INPUT|SELECT|TEXTAREA|A)$/.test(first.tagName) && !first.hasAttribute("tabindex")) first.setAttribute("tabindex", "-1");
+    first.focus();
+  }
+  return close;
+}
+
 export function modalConfirm(opts: {
   title: string;
   message: string;
@@ -63,10 +104,11 @@ export function modalConfirm(opts: {
           <button class="btn ${opts.danger ? "btn-danger" : "btn-primary"}" data-v="1">${escapeHtml(opts.confirmText || "确定")}</button>
         </div>
       </div>`;
-    document.body.appendChild(wrap);
+    let result = false;
+    const close = openModal(wrap, () => resolve(result));
     const done = (v: boolean) => {
-      wrap.remove();
-      resolve(v);
+      result = v;
+      close();
     };
     wrap.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
@@ -75,7 +117,6 @@ export function modalConfirm(opts: {
       if (v === "0") done(false);
       if (v === "1") done(true);
     });
-    (wrap.querySelector('[data-v="1"]') as HTMLElement)?.focus();
   });
 }
 
@@ -96,15 +137,11 @@ export function modalAlert(opts: { title: string; message: string; details?: str
           <button class="btn btn-primary" data-v="1">${escapeHtml(opts.buttonText || "知道了")}</button>
         </div>
       </div>`;
-    document.body.appendChild(wrap);
+    const close = openModal(wrap, () => resolve());
     wrap.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
-      if (t === wrap || t.closest("[data-v]")) {
-        wrap.remove();
-        resolve();
-      }
+      if (t === wrap || t.closest("[data-v]")) close();
     });
-    (wrap.querySelector('[data-v="1"]') as HTMLElement)?.focus();
   });
 }
 
@@ -121,11 +158,12 @@ export function modalPrompt(opts: { title: string; value?: string; placeholder?:
           <button class="btn btn-primary" data-v="1">${escapeHtml(opts.confirmText || "确定")}</button>
         </div>
       </div>`;
-    document.body.appendChild(wrap);
     const input = wrap.querySelector("input") as HTMLInputElement;
+    let result: string | null = null;
+    const close = openModal(wrap, () => resolve(result));
     const done = (v: string | null) => {
-      wrap.remove();
-      resolve(v);
+      result = v;
+      close();
     };
     wrap.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
@@ -136,7 +174,6 @@ export function modalPrompt(opts: { title: string; value?: string; placeholder?:
     });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") done(input.value);
-      if (e.key === "Escape") done(null);
     });
     input.focus();
     input.select();

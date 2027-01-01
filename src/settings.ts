@@ -1,8 +1,8 @@
 import { api, onEvent } from "./api";
-import { APP_NAME, APP_VERSION, CHANGELOG, OTHER_WORKS, RELEASES_API, RELEASES_PAGE } from "./config";
+import { AI_BASE_URL_ERROR, APP_NAME, APP_VERSION, CHANGELOG, OTHER_WORKS, RELEASES_API, RELEASES_PAGE, validAiBaseUrl } from "./config";
 import { applyAppTheme, BOX_COLORS } from "./theme";
 import type { AiMode, DataUsage, Settings } from "./types";
-import { $, escapeHtml, formatBytes, iconSvg, modalConfirm, toast } from "./ui";
+import { $, escapeHtml, formatBytes, iconSvg, modalConfirm, openModal, toast } from "./ui";
 import { windowReady } from "./win";
 
 type STab = "general" | "ai" | "appearance" | "data" | "about";
@@ -303,11 +303,11 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           <button class="btn btn-danger" data-v="delete">删除数据</button>
         </div>
       </div>`;
-    document.body.appendChild(wrap);
+    const close = openModal(wrap);
     wrap.addEventListener("click", (e) => {
       const v = (e.target as HTMLElement).closest("[data-v]")?.getAttribute("data-v");
       if (!v) return;
-      wrap.remove();
+      close();
       if (v === "cancel") return;
       void (async () => {
         const deleteData = v === "delete";
@@ -375,8 +375,8 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       const mask = document.createElement("div");
       mask.className = "modal-mask zoom-mask";
       mask.innerHTML = `<img src="${zoom.src}" alt="${zoom.alt}" />`;
-      mask.addEventListener("click", () => mask.remove());
-      document.body.appendChild(mask);
+      const close = openModal(mask);
+      mask.addEventListener("click", () => close());
       return;
     }
     const urlBtn = t.closest("button[data-url]") as HTMLElement | null;
@@ -391,19 +391,19 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       const model = (document.getElementById("ai-model") as HTMLInputElement)?.value.trim() || "";
       const api_key = (document.getElementById("ai-key") as HTMLInputElement)?.value.trim() || "";
       const mode: AiMode = aiModeDraft || normalizeAiMode(settings?.ai?.mode);
-      if (base_url && !/^https?:\/\//.test(base_url)) {
-        toast("AI 智能增强接口地址要以 http:// 或 https:// 开头");
+      if (!validAiBaseUrl(base_url)) {
+        toast(AI_BASE_URL_ERROR);
         return;
       }
       if (base_url.length > 300) {
         toast("AI 智能增强接口地址太长");
         return;
       }
-      if (model.length > 60) {
+      if (Array.from(model).length > 60) {
         toast("AI 智能增强模型名太长，最多 60 个字符");
         return;
       }
-      if (api_key.length > 200) {
+      if (Array.from(api_key).length > 200) {
         toast("AI 智能增强密钥太长");
         return;
       }

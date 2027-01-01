@@ -3,7 +3,7 @@ import { APP_NAME, APP_VERSION } from "./config";
 import { isTauri } from "./env";
 import { applyAppTheme, BOX_COLORS } from "./theme";
 import type { AiHistoryEntry, AiPlan, ArchiveItem, ArchivePreview, ArchiveRules, BoxDto, BrokenShortcut, MoveBatch, Settings, UndoResult } from "./types";
-import { $, basename, escapeHtml, formatDateTime, formatRelative, iconSvg, modalAlert, modalConfirm, toast } from "./ui";
+import { $, basename, escapeHtml, formatDateTime, formatRelative, iconSvg, modalAlert, modalConfirm, openModal, toast } from "./ui";
 import { windowReady } from "./win";
 
 type Tab = "boxes" | "archive" | "logs";
@@ -133,9 +133,11 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           <button class="btn btn-primary" data-v="save">${existing ? "保存" : "创建"}</button>
         </div>
       </div>`;
-    document.body.appendChild(wrap);
     let picked = color;
-    const close = () => wrap.remove();
+    let closed = false;
+    const close = openModal(wrap, () => {
+      closed = true;
+    });
     wrap.addEventListener("input", (e) => {
       const t = e.target as HTMLElement;
       if (t.classList.contains("in-opacity")) {
@@ -171,14 +173,16 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         void api
           .saveBox({ id: existing?.id ?? null, name: nameVal, color: picked, folder: folderVal, opacity: op, pinned: pin })
           .then(async () => {
+            if (closed) return;
             close();
             await refreshBoxes();
             toast(existing ? "已保存" : "盒子已创建");
           })
-          .catch((err) => toast(String(err)));
+          .catch((err) => {
+            if (!closed) toast(String(err));
+          });
       }
     });
-    setTimeout(() => (wrap.querySelector(".in-name") as HTMLInputElement)?.focus(), 30);
   }
 
   // ---------- AI 智能增强 ----------
@@ -243,7 +247,6 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           <button class="btn btn-primary ai-confirm" data-v="confirm" disabled>确认执行</button>
         </div>
       </div>`;
-    document.body.appendChild(wrap);
     const boxSel = wrap.querySelector(".ai-box") as HTMLSelectElement;
     const input = wrap.querySelector(".ai-input") as HTMLInputElement;
     const errEl = wrap.querySelector(".ai-err") as HTMLElement;
@@ -256,7 +259,10 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     const confirmBtn = wrap.querySelector(".ai-confirm") as HTMLButtonElement;
     let current: AiPlan | null = null;
     let history: AiHistoryEntry[] = [];
-    const close = () => wrap.remove();
+    let closed = false;
+    const close = openModal(wrap, () => {
+      closed = true;
+    });
     const showErr = (msg: string) => {
       errEl.textContent = msg;
       errEl.classList.remove("hidden");
@@ -273,6 +279,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
               const msg = (e.messages || []).join("；") || "没有消息";
               const note = e.undone && e.undo_note ? `（${e.undo_note}）` : "";
               const statusText = e.undone ? "已撤回" : e.undoable ? "可撤回" : "不可撤回";
+              const noUndoNote = !e.undone && !e.undoable ? "（这条记录没有可撤回的文件变化）" : "";
               return `<div class="ai-history-item" data-history-id="${escapeHtml(e.id)}">
                 <div class="ai-history-main">
                   <div class="ai-history-meta">
@@ -281,7 +288,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
                     <span class="pill ${e.undone ? "muted" : ""}">${statusText}</span>
                   </div>
                   <div class="ai-history-ins">${escapeHtml(clipText(e.instruction || "（无指令）", 40))}</div>
-                  <div class="ai-history-msg">${escapeHtml(clipText(msg + note, 72))}</div>
+                  <div class="ai-history-msg">${escapeHtml(clipText(msg + note, 72))}${noUndoNote ? `<span class="ai-history-note">${noUndoNote}</span>` : ""}</div>
                 </div>
                 ${!e.undone && e.undoable ? `<button type="button" class="btn btn-sm" data-history-undo="${escapeHtml(e.id)}">撤回</button>` : ""}
               </div>`;
@@ -296,6 +303,13 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         history = [];
       }
       renderHistory();
+    }
+    function highlightHistory(id?: string): void {
+      const items = Array.from(historyListEl.querySelectorAll<HTMLElement>(".ai-history-item"));
+      const target = (id ? items.find((el) => el.dataset.historyId === id) : undefined) || items[0];
+      if (!target) return;
+      target.classList.add("highlight");
+      target.scrollIntoView({ block: "nearest" });
     }
     const submitPlan = () => {
       if (!enabled) {
@@ -318,6 +332,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       void api
         .aiPlanTidy(boxId, instruction)
         .then((plan) => {
+          if (closed) return;
           current = plan;
           resultEl.classList.remove("hidden");
           choiceEl.textContent = `AI 判定：${aiChoiceLabel(plan.choice)} · 共 ${plan.rounds} 轮`;
@@ -328,6 +343,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           genBtn.textContent = "生成计划";
         })
         .catch((err) => {
+          if (closed) return;
           genBtn.disabled = false;
           genBtn.textContent = "生成计划";
           showErr(String(err));
@@ -344,13 +360,21 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       void api
         .aiApplyTidy(boxId, instruction, current)
         .then(async (res) => {
+          if (closed) return;
           await refreshBoxes();
+          if (closed) return;
           await refreshBatches();
+          if (closed) return;
           await refreshHistory();
-          close();
+          if (closed) return;
+          highlightHistory(res.history_id);
+          confirmBtn.disabled = true;
+          confirmBtn.textContent = "确认执行";
+          current = null;
           toast(res.messages.length ? res.messages.join("；") : "已执行");
         })
         .catch((err) => {
+          if (closed) return;
           confirmBtn.disabled = false;
           confirmBtn.textContent = "确认执行";
           showErr(String(err));
@@ -370,12 +394,18 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         void api
           .aiHistoryUndo(hid)
           .then(async (msg) => {
+            if (closed) return;
             await refreshBoxes();
+            if (closed) return;
             await refreshBatches();
+            if (closed) return;
             await refreshHistory();
+            if (closed) return;
+            highlightHistory(hid);
             toast(msg || "已撤回");
           })
           .catch((err) => {
+            if (closed) return;
             undoBtn.disabled = false;
             toast(String(err));
           });
@@ -405,7 +435,6 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       }
     });
     void refreshHistory();
-    setTimeout(() => input?.focus(), 30);
   }
 
   // ---------- 一键归档 ----------
@@ -792,17 +821,17 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           <button class="btn btn-primary" data-v="move">移到 _失效快捷方式 文件夹</button>
         </div>
       </div>`;
-    document.body.appendChild(wrap);
+    const close = openModal(wrap);
     wrap.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
       if (t === wrap) {
-        wrap.remove();
+        close();
         return;
       }
       const v = t.closest("[data-v]")?.getAttribute("data-v");
-      if (v === "cancel") wrap.remove();
+      if (v === "cancel") close();
       if (v === "move") {
-        wrap.remove();
+        close();
         void (async () => {
           try {
             const batch = await api.moveBrokenShortcuts(list);

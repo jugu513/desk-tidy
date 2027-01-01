@@ -1,3 +1,4 @@
+import { AI_BASE_URL_ERROR, validAiBaseUrl } from "./config";
 import type * as T from "./types";
 
 const KEY = "desktidy-mock-v1";
@@ -720,7 +721,8 @@ function mockAiPlan(s: MockState, box: MockBox, instruction: string): T.AiPlan {
       : mode === "precise"
         ? "精准模式：多轮复核通过，计划可以执行"
         : "标准模式：已复核，计划可以执行";
-  const rounds = mode === "fast" ? 1 : mode === "precise" ? 3 : 2;
+  const planRounds = mode === "fast" ? 1 : mode === "precise" ? 3 : 2;
+  const rounds = planRounds + 1;
   const choice = mockChoiceOf(instruction);
   return { mode, plan: ops.join("\n"), review, authorized: true, rounds, choice };
 }
@@ -1254,10 +1256,10 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       next.auto_archive_time = time;
       const ai = normalizeAi(next.ai);
       ai.base_url = ai.base_url.replace(/\/+$/, "");
-      if (ai.base_url && !/^https?:\/\//.test(ai.base_url)) throw new Error("AI 智能增强接口地址要以 http:// 或 https:// 开头");
+      if (!validAiBaseUrl(ai.base_url)) throw new Error(AI_BASE_URL_ERROR);
       if (ai.base_url.length > 300) throw new Error("AI 智能增强接口地址太长");
-      if (ai.model.length > 60) throw new Error("AI 智能增强模型名太长，最多 60 个字符");
-      if (ai.api_key.length > 200) throw new Error("AI 智能增强密钥太长");
+      if (Array.from(ai.model).length > 60) throw new Error("AI 智能增强模型名太长，最多 60 个字符");
+      if (Array.from(ai.api_key).length > 200) throw new Error("AI 智能增强密钥太长");
       next.ai = ai;
       s.settings = next;
       save(s);
