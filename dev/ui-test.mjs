@@ -513,6 +513,12 @@ try {
 
   await settings.click('.nav-item[data-tab="about"]');
   await settings.waitForSelector(".qr-row img");
+  await settings
+    .waitForFunction(
+      () => Array.from(document.querySelectorAll(".qr-row img")).every((i) => i.complete && i.naturalWidth > 0),
+      { timeout: 5000 },
+    )
+    .catch(() => {});
   const imgOk = await settings.evaluate(() => Array.from(document.querySelectorAll(".qr-row img")).every((i) => i.complete && i.naturalWidth > 0));
   check(imgOk, "关于页收款码加载");
   check((await settings.locator(".log-item").count()) >= 1, "关于页有更新日志");
