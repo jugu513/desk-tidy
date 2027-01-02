@@ -31,12 +31,17 @@ Windows 绿色 exe，双击直接用，不用安装。只移动文件，不删�
 | 最新版 | [DeskTidy_0.1.1_win64_portable.zip](https://github.com/jugu513/desk-tidy/releases/latest/download/DeskTidy_0.1.1_win64_portable.zip) | 解压，双击 `DeskTidy.exe` |
 
 > [!TIP]
-> 下载后可以核对 SHA256：`ef313a4c8ce6158a1b63bd515445cc81bf4668293d68639f9d0a487ce06bb940  DeskTidy_0.1.1_win64_portable.zip`（仓库里的 `SHA256SUMS.txt` 也有一份）。Windows 可在 PowerShell 里运行 `Get-FileHash .\DeskTidy_0.1.1_win64_portable.zip -Algorithm SHA256` 比对。
+> 下载后可在 PowerShell 里运行 `Get-FileHash .\DeskTidy_0.1.2_win64_portable.zip -Algorithm SHA256`，和发布页 `SHA256SUMS.txt` 里的值对照。
 
 系统要求：Windows 10 / 11。Win11 自带 WebView2，Win10 多数已有；缺失时会提示安装。
 
 > [!NOTE]
 > 程序只移动文件，不删除文件。归档、拖入盒子、失效快捷方式和 智能增强都会留痕：移动写入移动日志，AI 执行写入操作记录，随时可以撤回。
+
+## 0.1.2 更新了什么
+
+- 管理窗口键盘操作：`J` / `K` 移动选中、`Enter` 显示、`E` 编辑、`Del` 删除
+- 界面细节打磨
 
 ## 0.1.1 更新了什么
 

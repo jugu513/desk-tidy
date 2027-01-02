@@ -38,6 +38,11 @@ Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most W
 > [!NOTE]
 > Moves files only, never deletes them. Moves and Smart Enhancement runs are logged, and every batch or operation can be undone.
 
+## What's new in 0.1.2
+
+- Keyboard operation in the manager: `J` / `K` to move selection, `Enter` to show, `E` to edit, `Del` to delete
+- UI polish
+
 ## What's new in 0.1.1
 
 - Layout plans: save box positions, apply them back anytime
