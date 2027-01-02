@@ -40,6 +40,18 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// 在托盘提示里显示失效快捷方式数量；为 0 时恢复默认文案
+pub fn set_broken_tip(app: &AppHandle, count: usize) {
+    if let Some(tray) = app.tray_by_id("main") {
+        let tip = if count > 0 {
+            format!("桌面整理 · {count} 个失效快捷方式")
+        } else {
+            "桌面整理".to_string()
+        };
+        let _ = tray.set_tooltip(Some(&tip));
+    }
+}
+
 fn handle_menu(app: &AppHandle, id: &str) {
     match id {
         "toggle" => {

@@ -29,6 +29,7 @@ interface MockState {
   batches: T.MoveBatch[];
   settings: T.Settings;
   aiHistory: T.AiHistoryEntry[];
+  pendingAutoArchive: T.ArchiveItem[];
 }
 
 const listeners = new Map<string, Set<(p: any) => void>>();
@@ -182,6 +183,9 @@ function defaultSettings(): T.Settings {
     auto_archive_time: "21:00",
     last_auto_archive: null,
     ai: defaultAi(),
+    layouts: [],
+    auto_archive_preview: false,
+    broken_check_daily: true,
   };
 }
 
@@ -224,6 +228,7 @@ function seedState(): MockState {
     batches: [],
     settings: defaultSettings(),
     aiHistory: [],
+    pendingAutoArchive: [],
   };
 }
 
@@ -257,6 +262,7 @@ function load(): MockState {
       if (!Array.isArray(parsed.brokenShortcuts)) parsed.brokenShortcuts = base.brokenShortcuts;
       if (!Array.isArray(parsed.batches)) parsed.batches = [];
       if (!Array.isArray(parsed.aiHistory)) parsed.aiHistory = [];
+      if (!Array.isArray(parsed.pendingAutoArchive)) parsed.pendingAutoArchive = [];
       return parsed;
     }
   } catch {
@@ -316,9 +322,51 @@ function targetRootOf(rules: T.ArchiveRules): string {
 }
 
 function policyOf(s: MockState): T.ConflictPolicy {
-  const p = s.settings.conflict_policy;
+const p = s.settings.conflict_policy;
   return p === "skip" || p === "overwrite" ? p : "rename";
 }
+
+function runArchive(s: MockState, items: T.ArchiveItem[]): T.MoveBatch {
+  const policy = policyOf(s);
+  const records: T.MoveRecord[] = [];
+  const reservedByDir: Record<string, Set<string>> = {};
+  for (const it of items) {
+    const srcDir = dirname(it.src);
+    const srcName = basename(it.src);
+    const arr = arrayForDir(s, srcDir);
+    const idx = arr ? arr.findIndex((e) => e.name.toLowerCase() === srcName.toLowerCase()) : -1;
+    if (!arr || idx < 0) {
+      records.push({ src: it.src, dst: it.dst, status: "skipped", message: "源文件不存在", undone: false, undo_message: "" });
+      continue;
+    }
+    const dstDir = dirname(it.dst);
+    s.folders[dstDir] = s.folders[dstDir] || [];
+    const dstArr = s.folders[dstDir];
+    if (!reservedByDir[dstDir]) reservedByDir[dstDir] = new Set(dstArr.map((e) => e.name.toLowerCase()));
+    const reserved = reservedByDir[dstDir];
+    const dstName = basename(it.dst);
+    const existingIdx = dstArr.findIndex((e) => e.name.toLowerCase() === dstName.toLowerCase());
+    if (policy === "skip" && existingIdx >= 0) {
+      records.push({ src: it.src, dst: it.dst, status: "skipped", message: "目标已存在，按策略跳过", undone: false, undo_message: "" });
+      continue;
+    }
+    if (policy === "overwrite" && existingIdx >= 0) {
+      const entry = arr.splice(idx, 1)[0];
+      dstArr[existingIdx] = { ...entry, name: dstName };
+      records.push({ src: it.src, dst: it.dst, status: "moved", message: "已覆盖目标位置同名文件", undone: false, undo_message: "" });
+      continue;
+    }
+    const alloc = policy === "rename" ? allocName(reserved, dstName) : { name: dstName, renamed: false };
+    const entry = arr.splice(idx, 1)[0];
+    dstArr.push({ ...entry, name: alloc.name });
+    reserved.add(alloc.name.toLowerCase());
+    records.push({ src: it.src, dst: joinPath(dstDir, alloc.name), status: "moved", message: "", undone: false, undo_message: "" });
+  }
+  const batch: T.MoveBatch = { id: newBatchId(), kind: "archive", title: `归档（${items.length} 个文件）`, created_at: nowIso(), items: records, undone_at: null };
+  pushBatch(s, batch);
+  return batch;
+}
+
 
 function regexMatches(pattern: string, name: string): boolean {
   const p = String(pattern || "").trim();
@@ -377,6 +425,25 @@ function classify(rules: T.ArchiveRules, name: string, size: number, ageDays: nu
   const other = rules.categories.find((c) => c.key === "other" && c.enabled);
   if (other) return { category: other.name || "其他", folder: sanitizeFolder(other.folder || other.name, "其他") };
   return null;
+}
+
+// 去掉「- 副本」「(1)」这类后缀，让同内容不同名的文件归到一组
+function dupBaseName(name: string): string {
+  return name
+    .replace(/\s*[-_—]\s*副本(?:\s*\(\d+\))?(?=\.[^.]+$|$)/, "")
+    .replace(/\s*\(\d+\)(?=\.[^.]+$|$)/, "")
+    .trim()
+    .toLowerCase();
+}
+
+function mockFileHash(name: string, size: number): string {
+  const text = `${dupBaseName(name)}:${size}`;
+  let h = 0xcbf29ce484222325n;
+  for (const ch of text) {
+    h ^= BigInt(ch.codePointAt(0) || 0);
+    h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return h.toString(16).padStart(16, "0");
 }
 
 function previewArchive(s: MockState): T.ArchivePreview {
@@ -449,6 +516,7 @@ function previewArchive(s: MockState): T.ArchivePreview {
         source_dir: dir,
         overwrite,
         conflict_skip: conflictSkip,
+        hash: e.size > 0 ? mockFileHash(e.name, e.size) : "",
       });
     }
   }
@@ -526,7 +594,7 @@ function mockPaths(): T.PathsInfo {
   };
 }
 
-// ---------- AI 智能增强（浏览器 mock） ----------
+// ---------- 智能增强（浏览器 mock） ----------
 
 function mockAiError(message: string): never {
   throw new Error(message);
@@ -834,7 +902,7 @@ function mockAiApply(s: MockState, box: MockBox, instruction: string, plan: T.Ai
     const batch: T.MoveBatch = {
       id: newBatchId(),
       kind: "ai",
-      title: `AI 智能增强（${records.length} 项）`,
+      title: `智能增强（${records.length} 项）`,
       created_at: nowIso(),
       items: records,
       undone_at: null,
@@ -877,7 +945,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         boxes: s.boxes.map((b) => boxDto(s, b)),
         rules: s.rules,
         paths: mockPaths(),
-        version: "0.1.0",
+        version: "0.1.1",
       } satisfies T.Bootstrap;
     case "list_boxes":
       return s.boxes.map((b) => boxDto(s, b));
@@ -964,6 +1032,37 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       }
       return null;
     }
+    case "apply_layout": {
+      const plan = args.plan || {};
+      const used = new Set<string>();
+      let moved = 0;
+      for (const lb of Array.isArray(plan.boxes) ? plan.boxes : []) {
+        const name = String(lb?.name || "").trim();
+        if (!name) continue;
+        const b = s.boxes.find((x) => !used.has(x.id) && x.name.trim() === name);
+        if (!b) continue;
+        const old = b.window;
+        const clamp = (v: any, lo: number, hi: number, fb: number) => {
+          const n = Number(v);
+          return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : fb;
+        };
+        b.window = {
+          x: clamp(lb.x, -20000, 20000, 0),
+          y: clamp(lb.y, -20000, 20000, 0),
+          w: clamp(lb.w, 100, 4000, 280),
+          h: clamp(lb.h, 80, 4000, 320),
+          monitor: old?.monitor || "",
+          scale: old?.scale || 1,
+        };
+        used.add(b.id);
+        moved++;
+      }
+      if (moved) {
+        save(s);
+        emit("boxes-changed");
+      }
+      return moved;
+    }
     case "open_box_folder":
       return null;
     case "open_box_file": {
@@ -1026,6 +1125,75 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       emit("logs-changed");
       return batch;
     }
+    case "return_box_file_to_desktop": {
+      const b = s.boxes.find((x) => x.id === args.id);
+      if (!b) throw new Error("盒子不存在");
+      const name = String(args.name || "");
+      const arr = s.folders[b.folder] || [];
+      const idx = arr.findIndex((e) => e.name === name && !e.is_dir);
+      if (idx < 0) throw new Error("文件不存在");
+      s.folders[DESKTOP] = s.folders[DESKTOP] || [];
+      const reserved = new Set(s.folders[DESKTOP].map((e) => e.name.toLowerCase()));
+      const alloc = allocName(reserved, name);
+      const entry = arr.splice(idx, 1)[0];
+      s.folders[DESKTOP].push({ ...entry, name: alloc.name });
+      const batch: T.MoveBatch = {
+        id: newBatchId(),
+        kind: "drop",
+        title: `移回桌面（${b.name}）`,
+        created_at: nowIso(),
+        items: [
+          {
+            src: joinPath(b.folder, name),
+            dst: joinPath(DESKTOP, alloc.name),
+            status: "moved",
+            message: "",
+            undone: false,
+            undo_message: "",
+          },
+        ],
+        undone_at: null,
+      };
+      pushBatch(s, batch);
+      save(s);
+      emit("boxes-changed");
+      emit("logs-changed");
+      return batch;
+    }
+    case "rename_box_file": {
+      const b = s.boxes.find((x) => x.id === args.id);
+      if (!b) throw new Error("盒子不存在");
+      const name = String(args.name || "");
+      const newName = String(args.newName || "").trim();
+      if (!newName || /[\\/:*?"<>|]/.test(newName)) throw new Error("文件名包含不合法的字符");
+      const arr = s.folders[b.folder] || [];
+      const idx = arr.findIndex((e) => e.name === name);
+      if (idx < 0) throw new Error("文件不存在");
+      if (arr.some((e) => e.name.toLowerCase() === newName.toLowerCase() && e.name !== name)) throw new Error("已有同名文件");
+      arr[idx] = { ...arr[idx], name: newName, ext: extOf(newName) };
+      const batch: T.MoveBatch = {
+        id: newBatchId(),
+        kind: "drop",
+        title: `重命名（${b.name}）`,
+        created_at: nowIso(),
+        items: [
+          {
+            src: joinPath(b.folder, name),
+            dst: joinPath(b.folder, newName),
+            status: "moved",
+            message: "",
+            undone: false,
+            undo_message: "",
+          },
+        ],
+        undone_at: null,
+      };
+      pushBatch(s, batch);
+      save(s);
+      emit("boxes-changed");
+      emit("logs-changed");
+      return batch;
+    }
     case "find_broken_shortcuts":
       return s.brokenShortcuts || [];
     case "move_broken_shortcuts": {
@@ -1061,7 +1229,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       if (!instruction) throw new Error("先输入整理指令");
       if (instruction.length > 500) throw new Error("整理指令太长，最多 500 字");
       const ai = normalizeAi(s.settings.ai);
-      if (!ai.enabled) throw new Error("AI 智能增强未开启，请先到设置里开启");
+      if (!ai.enabled) throw new Error("智能增强未开启，请先到设置里开启");
       const b = s.boxes.find((x) => x.id === args.boxId);
       if (!b) throw new Error("盒子不存在");
       if (!String(b.folder || "").trim()) throw new Error("这个盒子还没设置文件夹");
@@ -1182,48 +1350,63 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     case "execute_archive": {
       const items: T.ArchiveItem[] = args.items || [];
       if (!items.length) throw new Error("没有要移动的文件");
-      const policy = policyOf(s);
+      const batch = runArchive(s, items);
+      save(s);
+      emit("boxes-changed");
+      emit("logs-changed");
+      return batch;
+    }
+    case "move_duplicates": {
+      const reqs: T.DuplicateMove[] = Array.isArray(args.items) ? args.items : [];
+      if (!reqs.length) throw new Error("没有要移动的文件");
+      const destDir = joinPath(DESKTOP, "_重复项");
+      s.folders[destDir] = s.folders[destDir] || [];
+      const dstArr = s.folders[destDir];
+      const srcArr = arrayForDir(s, DESKTOP) || [];
       const records: T.MoveRecord[] = [];
-      const reservedByDir: Record<string, Set<string>> = {};
-      for (const it of items) {
-        const srcDir = dirname(it.src);
-        const srcName = basename(it.src);
-        const arr = arrayForDir(s, srcDir);
-        const idx = arr ? arr.findIndex((e) => e.name.toLowerCase() === srcName.toLowerCase()) : -1;
-        if (!arr || idx < 0) {
-          records.push({ src: it.src, dst: it.dst, status: "skipped", message: "源文件不存在", undone: false, undo_message: "" });
+      for (const it of reqs) {
+        const src = String(it?.src || "");
+        const name = basename(src);
+        if (!src || dirname(src).toLowerCase() !== DESKTOP.toLowerCase()) {
+          records.push({ src, dst: joinPath(destDir, name), status: "skipped", message: "只能移动桌面上的文件", undone: false, undo_message: "" });
           continue;
         }
-        const dstDir = dirname(it.dst);
-        s.folders[dstDir] = s.folders[dstDir] || [];
-        const dstArr = s.folders[dstDir];
-        if (!reservedByDir[dstDir]) reservedByDir[dstDir] = new Set(dstArr.map((e) => e.name.toLowerCase()));
-        const reserved = reservedByDir[dstDir];
-        const dstName = basename(it.dst);
-        const existingIdx = dstArr.findIndex((e) => e.name.toLowerCase() === dstName.toLowerCase());
-        if (policy === "skip" && existingIdx >= 0) {
-          records.push({ src: it.src, dst: it.dst, status: "skipped", message: "目标已存在，按策略跳过", undone: false, undo_message: "" });
+        const idx = srcArr.findIndex((e) => e.name === name);
+        if (idx < 0) {
+          records.push({ src, dst: joinPath(destDir, name), status: "skipped", message: "文件不存在", undone: false, undo_message: "" });
           continue;
         }
-        if (policy === "overwrite" && existingIdx >= 0) {
-          const entry = arr.splice(idx, 1)[0];
-          dstArr[existingIdx] = { ...entry, name: dstName };
-          records.push({ src: it.src, dst: it.dst, status: "moved", message: "已覆盖目标位置同名文件", undone: false, undo_message: "" });
+        if (dstArr.some((e) => e.name.toLowerCase() === name.toLowerCase())) {
+          records.push({ src, dst: joinPath(destDir, name), status: "skipped", message: "已存在同名文件", undone: false, undo_message: "" });
           continue;
         }
-        const alloc = policy === "rename" ? allocName(reserved, dstName) : { name: dstName, renamed: false };
-        const entry = arr.splice(idx, 1)[0];
-        dstArr.push({ ...entry, name: alloc.name });
-        reserved.add(alloc.name.toLowerCase());
-        records.push({ src: it.src, dst: joinPath(dstDir, alloc.name), status: "moved", message: "", undone: false, undo_message: "" });
+        const entry = srcArr.splice(idx, 1)[0];
+        dstArr.push(entry);
+        records.push({ src, dst: joinPath(destDir, name), status: "moved", message: "", undone: false, undo_message: "" });
       }
-      const batch: T.MoveBatch = { id: newBatchId(), kind: "archive", title: `归档（${items.length} 个文件）`, created_at: nowIso(), items: records, undone_at: null };
+      const batch: T.MoveBatch = { id: newBatchId(), kind: "duplicates", title: `重复文件（${records.filter((r) => r.status === "moved").length} 个）`, created_at: nowIso(), items: records, undone_at: null };
       pushBatch(s, batch);
       save(s);
       emit("boxes-changed");
       emit("logs-changed");
       return batch;
     }
+    case "pending_auto_archive":
+      return Array.isArray(s.pendingAutoArchive) ? s.pendingAutoArchive.length : 0;
+    case "confirm_auto_archive": {
+      const items = Array.isArray(s.pendingAutoArchive) ? s.pendingAutoArchive : [];
+      if (!items.length) throw new Error("没有待确认的自动归档");
+      s.pendingAutoArchive = [];
+      const batch = runArchive(s, items);
+      save(s);
+      emit("boxes-changed");
+      emit("logs-changed");
+      return batch;
+    }
+    case "cancel_auto_archive":
+      s.pendingAutoArchive = [];
+      save(s);
+      return null;
     case "list_batches":
       return s.batches;
     case "undo_batch": {
@@ -1262,6 +1445,30 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       const time = String(next.auto_archive_time || "").trim();
       if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error("自动归档时间请填 HH:MM，例如 21:00");
       next.auto_archive_time = time;
+      next.auto_archive_preview = Boolean(next.auto_archive_preview);
+      next.broken_check_daily = next.broken_check_daily !== false;
+      const layoutPlans: T.LayoutPlan[] = [];
+      for (const plan of Array.isArray(next.layouts) ? next.layouts : []) {
+        const name = Array.from(String(plan?.name || "").trim()).slice(0, 20).join("");
+        if (!name) continue;
+        const boxes: T.LayoutBox[] = [];
+        for (const b of Array.isArray(plan?.boxes) ? plan.boxes : []) {
+          const bname = Array.from(String(b?.name || "").trim()).slice(0, 40).join("");
+          if (!bname) continue;
+          const num = (v: unknown, lo: number, hi: number, fallback: number) => {
+            const n = Number(v);
+            return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : fallback;
+          };
+          boxes.push({ name: bname, x: num(b.x, -20000, 20000, 0), y: num(b.y, -20000, 20000, 0), w: num(b.w, 100, 4000, 280), h: num(b.h, 100, 4000, 320) });
+          if (boxes.length >= 30) break;
+        }
+        if (!boxes.length) continue;
+        const dupIdx = layoutPlans.findIndex((x) => x.name === name);
+        if (dupIdx >= 0) layoutPlans[dupIdx] = { name, boxes };
+        else layoutPlans.push({ name, boxes });
+        if (layoutPlans.length >= 5 && dupIdx < 0) break;
+      }
+      next.layouts = layoutPlans.slice(0, 5);
       const ai = normalizeAi(next.ai);
       ai.base_url = ai.base_url.replace(/\/+$/, "");
       if (!validAiBaseUrl(ai.base_url)) throw new Error(AI_BASE_URL_ERROR);
@@ -1269,8 +1476,8 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       if (Array.from(ai.model).length > 60) throw new Error("模型名太长，最多 60 个字符");
       if (Array.from(ai.api_key).length > 200) throw new Error("密钥太长");
       if (ai.base_url) {
-        if (!ai.api_key) throw new Error("自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型");
-        if (!ai.model) throw new Error("自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型");
+        if (!ai.api_key) throw new Error("自定义接口地址时必须填写自己的 API 密钥（使用内置模型请留空地址）");
+        if (!ai.model) throw new Error("自定义接口地址时请填写模型名（使用内置模型请留空地址）");
       }
       next.ai = ai;
       s.settings = next;

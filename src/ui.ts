@@ -47,6 +47,37 @@ export function toast(message: string, ms = 2400): void {
   toastTimer = window.setTimeout(() => node?.classList.remove("show"), ms);
 }
 
+/** 带一个操作按钮的提示条（如「已移动 3 个文件 · 撤销」） */
+export function toastAction(message: string, actionLabel: string, onAction: () => void, ms = 7000): void {
+  let node = document.getElementById("app-toast");
+  if (!node) {
+    node = document.createElement("div");
+    node.id = "app-toast";
+    document.body.appendChild(node);
+  }
+  node.className = "has-action";
+  node.innerHTML = "";
+  const span = document.createElement("span");
+  span.textContent = message;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "toast-act";
+  btn.textContent = actionLabel;
+  btn.addEventListener("click", () => {
+    node?.classList.remove("show");
+    onAction();
+  });
+  node.append(span, btn);
+  if (toastTimer) window.clearTimeout(toastTimer);
+  void node.offsetWidth;
+  node.classList.add("show");
+  toastTimer = window.setTimeout(() => {
+    node?.classList.remove("show");
+    while (node?.firstChild) node.removeChild(node.firstChild);
+    node?.classList.remove("has-action");
+  }, ms);
+}
+
 const modalStack: Array<{ wrap: HTMLElement; close: () => void }> = [];
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
@@ -288,6 +319,7 @@ export function iconSvg(name: string, size = 16): string {
     undo: '<path d="M3 6.5h6.5a3.5 3.5 0 0 1 0 7H6M3 6.5l2.8-2.8M3 6.5l2.8 2.8"/>',
     file: '<path d="M3.5 2h6l3 3v9h-9V2Z"/><path d="M9.5 2v3h3"/>',
     check: '<path d="M3 8.5l3.2 3.2L13 4.8"/>',
+    chevron: '<path d="M4 6.5l4 4 4-4"/>',
     ai: '<path d="M8 1.8l1.7 4.1 4.5.4-3.4 2.9 1 4.4L8 11.3l-3.8 2.3 1-4.4L1.8 6.3l4.5-.4L8 1.8Z"/>',
   };
   return `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${paths[name] || ""}</svg>`;

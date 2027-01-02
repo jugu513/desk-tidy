@@ -3,7 +3,7 @@ import { APP_NAME, APP_VERSION } from "./config";
 import { isTauri } from "./env";
 import { applyAppTheme, BOX_COLORS } from "./theme";
 import type { AiHistoryEntry, AiPlan, ArchiveItem, ArchivePreview, ArchiveRules, BoxDto, BrokenShortcut, MoveBatch, Settings, UndoResult } from "./types";
-import { $, BOX_NAME_MAX, basename, escapeHtml, formatDateTime, formatRelative, iconSvg, modalAlert, modalConfirm, openModal, toast, validateBoxName } from "./ui";
+import { $, BOX_NAME_MAX, basename, escapeHtml, formatBytes, formatDateTime, formatRelative, iconSvg, modalAlert, modalConfirm, openModal, toast, toastAction, validateBoxName } from "./ui";
 import { windowReady } from "./win";
 
 type Tab = "boxes" | "archive" | "logs";
@@ -13,12 +13,19 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
   let boxes: BoxDto[] = [];
   let rules: ArchiveRules | null = null;
   let batches: MoveBatch[] = [];
+  let logFilter: "all" | "undoable" | "undone" = "all";
   let tab: Tab = "boxes";
   let preview: ArchivePreview | null = null;
   let selected: Set<string> = new Set();
   let extraDirs: string[] = [];
+  let pendingAuto = 0;
 
   root.innerHTML = `
+    <div class="auto-pending hidden" id="auto-pending-bar">
+      <span id="auto-pending-text"></span>
+      <button class="btn btn-sm btn-primary" id="auto-pending-go">执行</button>
+      <button class="btn btn-sm" id="auto-pending-skip">忽略</button>
+    </div>
     <div class="app-shell">
       <aside class="sidebar">
         <div class="brand"><span class="brand-mark">${iconSvg("box", 18)}</span><span>桌面整理</span></div>
@@ -28,7 +35,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           <button class="nav-item" data-tab="logs">${iconSvg("logs", 15)}<span>移动日志</span></button>
         </nav>
         <div class="side-foot">
-          <button class="btn btn-primary btn-block" data-act="new-box">${iconSvg("plus", 14)} 新建盒子</button>
+          <button class="btn btn-block" data-act="new-box">${iconSvg("plus", 14)} 新建盒子</button>
           <button class="btn btn-block" data-act="settings">${iconSvg("gear", 14)} 设置</button>
           <div class="version-line">${APP_NAME} v${APP_VERSION}</div>
         </div>
@@ -93,13 +100,13 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
             </article>`;
           })
           .join("")
-      : `<div class="empty"><div class="empty-title">还没有分区盒子</div><div class="empty-sub">点「新建盒子」，桌面上会多一个半透明分区；把文件拖进去，就移动到对应文件夹。</div></div>`;
+      : `<div class="empty"><div class="empty-title">还没有分区盒子</div><div class="empty-sub">点「新建盒子」创建一个桌面分区</div></div>`;
     content.innerHTML = `
       <header class="topbar">
-        <div><h1>分区盒子</h1><p class="sub">共 ${boxes.length} 个。盒子只是桌面上的分区，把文件拖进去才移动；删盒子不会删文件。</p></div>
+        <div><h1>分区盒子</h1><p class="sub">共 ${boxes.length} 个</p></div>
         <div class="toolbar">
           <button class="btn btn-primary" data-act="new-box">${iconSvg("plus", 14)} 新建盒子</button>
-          <button class="btn" data-act="ai-enhance">${iconSvg("ai", 14)} AI 智能增强</button>
+          <button class="btn" data-act="ai-enhance">${iconSvg("ai", 14)} 智能增强</button>
           <button class="btn" data-act="show-all">显示全部</button>
           <button class="btn" data-act="hide-all">隐藏全部</button>
           <button class="btn" data-act="check-shortcuts">检查失效快捷方式</button>
@@ -193,7 +200,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     });
   }
 
-  // ---------- AI 智能增强 ----------
+  // ---------- 智能增强 ----------
 
   function aiModeLabel(mode: string | undefined): string {
     if (mode === "fast") return "快速（一轮完成）";
@@ -229,8 +236,8 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     wrap.className = "modal-mask";
     wrap.innerHTML = `
       <div class="modal-box modal-form ai-modal" role="dialog" aria-modal="true">
-        <h3>AI 智能增强</h3>
-        <p class="ai-tip">选一个盒子，输入整理要求。确认计划后执行，只整理该盒子内文件，不删除，可撤回。</p>
+        <h3>智能增强</h3>
+        <p class="ai-tip">选中盒子，确认后执行；只整理该盒子，不删除，可撤回。</p>
         <label>选择盒子<select class="ai-box" ${enabled && boxes.length ? "" : "disabled"}>${boxOptions || `<option value="">（还没有分区盒子）</option>`}</select></label>
         <label>整理指令<input type="text" class="ai-input" maxlength="500" placeholder="例如：把文件整理到 文档 文件夹" ${enabled ? "" : "disabled"} /></label>
         <div class="ai-examples">示例：
@@ -239,7 +246,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           <button type="button" class="ai-example" data-example="把第一个文件重命名为 新名字">把第一个文件重命名为 新名字</button>
         </div>
         <p class="ai-mode">当前模式：${escapeHtml(aiModeLabel(ai.mode))}</p>
-        <div class="ai-err ${enabled ? "hidden" : ""}">${enabled ? "" : "AI 智能增强未开启，请先到设置里开启"}</div>
+        <div class="ai-err ${enabled ? "hidden" : ""}">${enabled ? "" : "智能增强未开启，请先到设置里开启"}</div>
         <div class="ai-result hidden">
           <div class="ai-choice"></div>
           <div class="ai-section"><b>计划</b><pre class="ai-plan"></pre></div>
@@ -333,7 +340,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     }
     const submitPlan = () => {
       if (!enabled) {
-        showErr("AI 智能增强未开启，请先到设置里开启");
+        showErr("智能增强未开启，请先到设置里开启");
         return;
       }
       const boxId = boxSel?.value || "";
@@ -521,10 +528,11 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           ? "目标位置已有同名文件时，这个文件不动。"
           : "目标重名时自动加 (1)(2)，两个文件都保留。";
     return `
-      <header class="topbar"><div><h1>归档</h1><p class="sub">按扩展名、修改时间和文件名条件把桌面文件收进文件夹。先预览，确认后才移动；只移动，不删除。</p></div></header>
+      <header class="topbar"><div><h1>归档</h1><p class="sub">先预览，确认后移动；只移动，不删除</p></div></header>
       <div class="panel">
         <h3>规则</h3>
-        <p class="panel-sub">默认只处理桌面和公共桌面里的文件，不移动文件夹，不碰 desktop.ini 这类系统文件。每条分类可以再加条件：关键词、正则、大小范围、修改天数；条件都满足才归到这一类。</p>
+        <p class="panel-sub">默认只处理桌面和公共桌面，不移动文件夹，跳过 desktop.ini 等系统文件。分类条件可加关键词、正则、大小和修改天数。</p>
+        <p class="rule-readback" id="rule-readback">${escapeHtml(describeRules(r))}</p>
         <label class="switch-row"><div><b>按扩展名归类</b><span>按下面的分类移动到对应文件夹</span></div><input type="checkbox" id="rule-by-ext" ${r.by_ext ? "checked" : ""} /></label>
         <label class="switch-row"><div><b>按修改时间归档</b><span>超过指定天数没修改的文件，优先移到归档文件夹</span></div><input type="checkbox" id="rule-by-time" ${r.by_time ? "checked" : ""} /></label>
         <div class="form-grid">
@@ -538,26 +546,115 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           ${bodies}
         </table></div>
         <div class="extra-dirs">
-          <div class="extra-head"><b>额外来源目录</b><span class="muted-line">默认只处理桌面和公共桌面。需要时加上下载、文档等目录，默认不启用。</span></div>
+          <div class="extra-head"><b>额外来源目录</b><span class="muted-line">默认只处理桌面和公共桌面</span></div>
           <div id="extra-dir-list">${extraDirsHtml()}</div>
           <div class="row-input"><input type="text" id="extra-dir-input" placeholder="例如 C:\\Users\\你\\Downloads" /><button type="button" class="btn btn-sm" data-act="pick-extra-dir">选择…</button><button type="button" class="btn btn-sm" data-act="add-extra-dir">添加</button></div>
         </div>
-        <div class="row-actions"><button class="btn" id="save-rules">保存规则</button><span class="muted-line">改了规则先保存，再点下面的预览。</span></div>
+        <div class="row-actions"><button class="btn" id="save-rules">保存规则</button><span class="muted-line">改完规则先保存</span></div>
       </div>
       <div class="panel">
-        <div class="panel-head"><h3>预览</h3><button class="btn btn-primary" id="preview-btn">${iconSvg("search", 14)} 预览将移动的文件</button></div>
+        <div class="panel-head"><h3>预览</h3><button class="btn" id="preview-btn">${iconSvg("search", 14)} 预览将移动的文件</button></div>
         <p class="panel-sub">预览只读，不动文件。重名处理：${policyLabel(policy)}（设置 → 通用可改）。${policyHint}</p>
         <div id="preview-area">${previewHtml()}</div>
       </div>`;
   }
 
+  function describeRules(r: ArchiveRules): string {
+    const sources = ["桌面"];
+    if (r.include_public) sources.push("公共桌面");
+    if (r.extra_dirs && r.extra_dirs.length) sources.push(...r.extra_dirs.map((d) => d.split(/[\\/]/).filter(Boolean).pop() || d));
+    const ways: string[] = [];
+    if (r.by_ext) {
+      const cats = (r.categories || []).filter((c) => c.enabled && (c.exts.length || c.keywords.length || c.regex || c.min_size_mb != null || c.max_size_mb != null || c.older_than_days != null));
+      ways.push(cats.length ? `按类型分成 ${cats.length} 类（${cats.map((c) => c.name || c.key).join("、")}）` : "按类型分类（还没启用分类）");
+    }
+    if (r.by_time) ways.push(`修改超过 ${r.older_days} 天的先移到「${r.older_folder || "归档"}」`);
+    const root = (r.target_root || "").trim() || "桌面\\整理";
+    if (!ways.length) return "还没有启用任何规则。";
+    return `${sources.join("、")}里的文件，${ways.join("；")}，都移到 ${root}；只移动，不删除。`;
+  }
+
+  function matchReason(it: ArchiveItem, r: ArchiveRules): string {
+    const parts: string[] = [];
+    const cat = (r.categories || []).find((c) => c.enabled && (c.name || c.key) === it.category);
+    if (cat) {
+      if (cat.exts.length) parts.push(`扩展名 ${cat.exts.join("/")}`);
+      if (cat.keywords.length) parts.push(`名称含 ${cat.keywords.join(" 或 ")}`);
+      if (cat.regex) parts.push(`匹配 /${cat.regex}/`);
+      if (cat.min_size_mb != null || cat.max_size_mb != null) parts.push(`大小 ${cat.min_size_mb ?? 0}–${cat.max_size_mb ?? "∞"} MB`);
+      if (cat.older_than_days != null) parts.push(`修改超过 ${cat.older_than_days} 天`);
+    } else if (r.by_time && (it.category === (r.older_folder || "归档") || it.category === "归档")) {
+      parts.push(`修改超过 ${r.older_days} 天`);
+    } else if (r.by_ext && it.category) {
+      parts.push("兜底分类");
+    }
+    return parts.join(" · ") || "按规则分类";
+  }
+
+  interface DupGroup {
+    items: ArchiveItem[];
+    key: string;
+  }
+
+  // 按内容哈希分组；没有哈希时退回到大小相同
+  function dupGroupsOf(p: ArchivePreview): { hashKnown: boolean; groups: DupGroup[] } {
+    const hashKnown = p.items.some((it) => !!it.hash);
+    const map = new Map<string, ArchiveItem[]>();
+    for (const it of p.items) {
+      if (!(it.size > 0)) continue;
+      if (hashKnown && !it.hash) continue;
+      const key = hashKnown ? `h:${it.hash}` : `s:${it.size}`;
+      const arr = map.get(key) || [];
+      arr.push(it);
+      map.set(key, arr);
+    }
+    const groups: DupGroup[] = Array.from(map.entries())
+      .filter(([, arr]) => arr.length > 1)
+      .map(([key, items]) => ({ key, items }));
+    return { hashKnown, groups };
+  }
+
+  // 名字里带「副本」「(1)」的排后面，移动时优先保留原件
+  function isCopyName(name: string): boolean {
+    return /(?:副本|\s*\(\d+\))(?:\.[^.]+)?$/.test(name);
+  }
+
+  // 每组保留一个原件，其余（且只在桌面上）才允许移到 _重复项
+  function dupExtrasOf(p: ArchivePreview): ArchiveItem[] {
+    const { groups } = dupGroupsOf(p);
+    const desk = (p.desktop_dir || "").toLowerCase().replace(/[\\/]+$/, "");
+    const out: ArchiveItem[] = [];
+    for (const g of groups) {
+      const ordered = [...g.items].sort((a, b) => Number(isCopyName(a.name)) - Number(isCopyName(b.name)));
+      for (const it of ordered.slice(1)) {
+        const clean = it.src.replace(/[\\/]+$/, "");
+        const srcDir = clean.slice(0, clean.lastIndexOf("\\")).toLowerCase();
+        if (desk && srcDir === desk) out.push(it);
+      }
+    }
+    return out;
+  }
+
   function previewHtml(): string {
-    if (!preview) return `<div class="muted-line">点「预览」列出将要移动的文件。执行前不会动任何文件。</div>`;
+    if (!preview) return `<div class="muted-line">点「预览」查看将要移动的文件</div>`;
     const p = preview;
     const total = p.items.length;
     const selectable = p.items.filter((it) => !it.conflict_skip);
     const selectedCount = selectable.filter((it) => selected.has(it.src)).length;
     const skipCount = total - selectable.length;
+    const sizeCount = new Map<number, number>();
+    for (const it of p.items) {
+      if (it.size > 0) sizeCount.set(it.size, (sizeCount.get(it.size) || 0) + 1);
+    }
+    const hashKnown = p.items.some((it) => !!it.hash);
+    const hashCount = new Map<string, number>();
+    for (const it of p.items) {
+      if (it.size > 0 && it.hash) hashCount.set(it.hash, (hashCount.get(it.hash) || 0) + 1);
+    }
+    const { groups: dupGroupsList } = dupGroupsOf(p);
+    const dupItems = dupGroupsList.flatMap((g) => g.items);
+    const dupGroups = dupGroupsList.length;
+    const dupExtras = dupExtrasOf(p);
     const rows = p.items
       .map((it) => {
         const rel = it.dst.startsWith(p.target_root) ? it.dst.slice(p.target_root.length).replace(/^[\\/]+/, "") : it.dst;
@@ -575,6 +672,13 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           <td>${checkbox}</td>
           <td><span class="pv-name">${escapeHtml(it.name)}</span>${it.from_public ? ` <span class="pill muted">公共桌面</span>` : ""}${it.source_dir ? `<span class="pv-src" title="${escapeHtml(it.source_dir)}">${escapeHtml(it.source_dir)}</span>` : ""}</td>
           <td>${escapeHtml(it.category)}</td>
+          <td class="pv-reason" title="${escapeHtml(matchReason(it, rules!))}">${escapeHtml(matchReason(it, rules!))}${
+            it.size > 0 && it.hash && (hashCount.get(it.hash) || 0) > 1
+              ? ` <span class="pv-dup" title="有 ${hashCount.get(it.hash)} 个文件内容相同，仅提示不处理">内容相同 ×${hashCount.get(it.hash)}</span>`
+              : !hashKnown && it.size > 0 && (sizeCount.get(it.size) || 0) > 1
+                ? ` <span class="pv-dup" title="有 ${sizeCount.get(it.size)} 个文件大小相同，尚未计算内容哈希">同大小 ×${sizeCount.get(it.size)}</span>`
+                : ""
+          }</td>
           <td class="pv-dst" title="${escapeHtml(it.dst)}">${escapeHtml(rel)}${mark}</td>
           <td class="pv-time">${formatRelative(it.modified)}</td>
         </tr>`;
@@ -589,17 +693,22 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     const allSelected = selectable.length > 0 && selectedCount === selectable.length;
     const table = total
       ? `<div class="pv-table-wrap"><table class="pv-table">
-          <thead><tr><th><input type="checkbox" id="pv-all" ${allSelected ? "checked" : ""} /></th><th>文件 / 来源</th><th>分类</th><th>移动到</th><th>修改时间</th></tr></thead>
+          <thead><tr><th><input type="checkbox" id="pv-all" ${allSelected ? "checked" : ""} /></th><th>文件 / 来源</th><th>分类</th><th>原因</th><th>移动到</th><th>修改时间</th></tr></thead>
           <tbody>${rows}</tbody>
         </table></div>`
-      : `<div class="muted-line">桌面和公共桌面没有符合规则的文件。</div>`;
+      : `<div class="muted-line">没有符合规则的文件</div>`;
     const overwriteCount = p.items.filter((it) => it.overwrite).length;
     return `
       <div class="pv-summary">
         <div><span>桌面</span><code>${escapeHtml(p.desktop_dir || "（未找到桌面）")}</code></div>
         <div><span>归档到</span><code>${escapeHtml(p.target_root || "—")}</code></div>
         <div><span>重名处理</span><b>${policyLabel(p.conflict_policy)}</b>${overwriteCount ? ` <span class="pill danger">${overwriteCount} 个会覆盖同名文件</span>` : ""}</div>
-        <div><span>结果</span><b>将移动 ${total} 个文件</b>，跳过 ${p.skipped.length} 项</div>
+        <div><span>结果</span><b>将移动 ${total} 个文件（${formatBytes(p.items.reduce((n, it) => n + (it.size || 0), 0))}）</b>，跳过 ${p.skipped.length} 项</div>
+        ${dupItems.length ? `<div><span>可能重复</span><b>${dupItems.length} 个文件分属 ${dupGroups} 组（${hashKnown ? "内容相同" : "大小相同"}）</b>${
+          dupExtras.length
+            ? ` <button class="btn btn-sm" id="dup-move-btn" title="每组保留第一个，其余移到桌面上的 _重复项 文件夹，不删除">其余移到 _重复项（${dupExtras.length} 个）</button>`
+            : ""
+        }</div>` : ""}
       </div>
       ${table}
       ${skipped}
@@ -737,6 +846,121 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     }
   }
 
+  async function doMoveDuplicates(): Promise<void> {
+    if (!preview) return;
+    const items = dupExtrasOf(preview);
+    if (!items.length) return;
+    const ok = await modalConfirm({
+      title: "其余移到 _重复项",
+      message: `每组保留第一个，把另外 ${items.length} 个文件移到桌面的 _重复项 文件夹。\n只移动，不删除，可在移动日志里撤销。`,
+      details: items.slice(0, 8).map((it) => it.name),
+      more: items.length > 8 ? `还有 ${items.length - 8} 个` : undefined,
+      confirmText: `移动 ${items.length} 个文件`,
+    });
+    if (!ok) return;
+    try {
+      const batch = await api.moveDuplicates(items.map((it) => ({ src: it.src })));
+      const moved = batch.items.filter((i) => i.status === "moved").length;
+      const skipped = batch.items.filter((i) => i.status === "skipped").length;
+      boxes = await api.listBoxes();
+      batches = await api.listBatches();
+      try {
+        preview = await api.previewArchive();
+        selected = new Set(preview.items.filter((it) => !it.conflict_skip).map((it) => it.src));
+      } catch {
+        /* 保留旧预览 */
+      }
+      render();
+      toastAction(
+        `已移动 ${moved} 个到 _重复项${skipped ? `，跳过 ${skipped} 个` : ""}`,
+        "撤销",
+        () => {
+          void (async () => {
+            try {
+              const r = await api.undoBatch(batch.id);
+              toast(r.restored > 0 ? `已撤销，移回 ${r.restored} 个文件` : "没有可撤销的文件");
+              boxes = await api.listBoxes();
+              batches = await api.listBatches();
+              try {
+                preview = await api.previewArchive();
+              } catch {
+                /* ignore */
+              }
+              render();
+            } catch (err) {
+              toast(String(err));
+            }
+          })();
+        },
+      );
+    } catch (e) {
+      toast(String(e));
+    }
+  }
+
+  // ---------- 自动归档确认 ----------
+
+  function renderPendingBar(): void {
+    const bar = document.getElementById("auto-pending-bar");
+    const txt = document.getElementById("auto-pending-text");
+    if (!bar || !txt) return;
+    bar.classList.toggle("hidden", pendingAuto <= 0);
+    if (pendingAuto > 0) txt.textContent = `${pendingAuto} 个文件等待自动归档`;
+  }
+
+  async function refreshPendingAuto(): Promise<void> {
+    try {
+      pendingAuto = await api.pendingAutoArchive();
+    } catch {
+      pendingAuto = 0;
+    }
+    renderPendingBar();
+  }
+
+  async function doConfirmAutoArchive(): Promise<void> {
+    try {
+      const batch = await api.confirmAutoArchive();
+      const moved = batch.items.filter((i) => i.status === "moved").length;
+      const skipped = batch.items.filter((i) => i.status === "skipped").length;
+      pendingAuto = 0;
+      renderPendingBar();
+      boxes = await api.listBoxes();
+      batches = await api.listBatches();
+      render();
+      toastAction(
+        `自动归档已移动 ${moved} 个${skipped ? `，跳过 ${skipped} 个` : ""}`,
+        "撤销",
+        () => {
+          void (async () => {
+            try {
+              const r = await api.undoBatch(batch.id);
+              toast(r.restored > 0 ? `已撤销，移回 ${r.restored} 个文件` : "没有可撤销的文件");
+              boxes = await api.listBoxes();
+              batches = await api.listBatches();
+              render();
+            } catch (err) {
+              toast(String(err));
+            }
+          })();
+        },
+      );
+    } catch (e) {
+      toast(String(e));
+      await refreshPendingAuto();
+    }
+  }
+
+  async function doCancelAutoArchive(): Promise<void> {
+    try {
+      await api.cancelAutoArchive();
+      pendingAuto = 0;
+      renderPendingBar();
+      toast("已忽略本次自动归档");
+    } catch (e) {
+      toast(String(e));
+    }
+  }
+
   async function doExecute(): Promise<void> {
     if (!preview || !selected.size) return;
     const p = preview;
@@ -761,7 +985,23 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       boxes = await api.listBoxes();
       batches = await api.listBatches();
       setTab("logs");
-      toast(`已移动 ${moved} 个${skipped ? `，跳过 ${skipped} 个` : ""}${failed ? `，失败 ${failed} 个` : ""}`);
+      toastAction(
+        `已移动 ${moved} 个${skipped ? `，跳过 ${skipped} 个` : ""}${failed ? `，失败 ${failed} 个` : ""}`,
+        "撤销",
+        () => {
+          void (async () => {
+            try {
+              const r = await api.undoBatch(batch.id);
+              toast(r.restored > 0 ? `已撤销，移回 ${r.restored} 个文件` : "没有可撤销的文件");
+              boxes = await api.listBoxes();
+              batches = await api.listBatches();
+              render();
+            } catch (err) {
+              toast(String(err));
+            }
+          })();
+        },
+      );
     } catch (e) {
       toast(String(e));
     }
@@ -780,8 +1020,19 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
 
   function renderLogs(): void {
     const anyUndo = batches.some((b) => b.items.some((i) => i.status === "moved" && !i.undone));
-    const list = batches.length
-      ? batches
+    const isUndoable = (b: MoveBatch) => b.items.some((i) => i.status === "moved" && !i.undone);
+    const isUndone = (b: MoveBatch) => {
+      const moved = b.items.filter((i) => i.status === "moved");
+      return moved.length > 0 && moved.every((i) => i.undone);
+    };
+    const filtered = batches.filter((b) => (logFilter === "undoable" ? isUndoable(b) : logFilter === "undone" ? isUndone(b) : true));
+    const filterChips = `<div class="tag-row log-filter">
+      <button class="chip ${logFilter === "all" ? "on" : ""}" data-log-filter="all">全部 ${batches.length}</button>
+      <button class="chip ${logFilter === "undoable" ? "on" : ""}" data-log-filter="undoable">可撤销 ${batches.filter(isUndoable).length}</button>
+      <button class="chip ${logFilter === "undone" ? "on" : ""}" data-log-filter="undone">已撤销 ${batches.filter(isUndone).length}</button>
+    </div>`;
+    const list = filtered.length
+      ? filtered
           .map((b) => {
             const moved = b.items.filter((i) => i.status === "moved").length;
             const skipped = b.items.filter((i) => i.status === "skipped").length;
@@ -801,7 +1052,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
                 </li>`;
               })
               .join("");
-            const kindLabel = b.kind === "archive" ? "归档" : b.kind === "shortcuts" ? "失效快捷方式" : b.kind === "ai" ? "AI 智能增强" : "拖入";
+            const kindLabel = b.kind === "archive" ? "归档" : b.kind === "shortcuts" ? "失效快捷方式" : b.kind === "ai" ? "智能增强" : "拖入";
             return `<article class="batch-item" data-id="${escapeHtml(b.id)}">
               <div class="batch-head">
                 <span class="pill">${kindLabel}</span>
@@ -816,15 +1067,18 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
             </article>`;
           })
           .join("")
-      : `<div class="empty"><div class="empty-title">还没有移动记录</div><div class="empty-sub">归档或把文件拖进盒子后，会出现在这里，可以整批撤销。</div></div>`;
+      : batches.length
+        ? `<div class="empty"><div class="empty-title">这个筛选下没有记录</div><div class="empty-sub">换个筛选看看</div></div>`
+        : `<div class="empty"><div class="empty-title">还没有移动记录</div><div class="empty-sub">归档或拖入盒子后会显示在这里</div></div>`;
     content.innerHTML = `
       <header class="topbar">
-        <div><h1>移动日志</h1><p class="sub">每次移动都记在这里。撤销就是把文件移回原位；原位置被占用时会跳过并说明。</p></div>
+        <div><h1>移动日志</h1><p class="sub">可整批撤销；原位被占用时跳过</p></div>
         <div class="toolbar">
-          <button class="btn btn-primary" data-act="undo-last" ${anyUndo ? "" : "disabled"}>${iconSvg("undo", 14)} 撤销上一批</button>
+          <button class="btn" data-act="undo-last" ${anyUndo ? "" : "disabled"}>${iconSvg("undo", 14)} 撤销上一批</button>
           <button class="btn" data-act="refresh-logs">${iconSvg("refresh", 14)} 刷新</button>
         </div>
       </header>
+      ${filterChips}
       <div class="batch-list">${list}</div>`;
   }
 
@@ -836,7 +1090,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     const details = res.skipped.map((s) => `${basename(s.path)}：${s.reason}`);
     void modalAlert({
       title: "撤销完成（部分跳过）",
-      message: `已还原 ${res.restored} 个文件，跳过 ${res.skipped.length} 个。跳过的文件留在原处，可以处理后重试。`,
+      message: `已还原 ${res.restored} 个文件，跳过 ${res.skipped.length} 个。跳过项留在原处，可重试。`,
       details,
     });
   }
@@ -938,6 +1192,12 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     const nav = t.closest(".nav-item") as HTMLElement | null;
     if (nav?.dataset.tab) {
       setTab(nav.dataset.tab as Tab);
+      return;
+    }
+    const logChip = t.closest("[data-log-filter]") as HTMLElement | null;
+    if (logChip?.dataset.logFilter) {
+      logFilter = logChip.dataset.logFilter as typeof logFilter;
+      renderLogs();
       return;
     }
     const actEl = t.closest("[data-act]") as HTMLElement | null;
@@ -1097,6 +1357,12 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       void doPreview();
     } else if (btn.id === "execute-btn") {
       void doExecute();
+    } else if (btn.id === "dup-move-btn") {
+      void doMoveDuplicates();
+    } else if (btn.id === "auto-pending-go") {
+      void doConfirmAutoArchive();
+    } else if (btn.id === "auto-pending-skip") {
+      void doCancelAutoArchive();
     }
   });
 
@@ -1118,6 +1384,10 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     applyAppTheme(s.theme);
   });
   await onEvent("data-changed", () => void refreshBatches());
+  await onEvent("auto-archive-pending", (n: number) => {
+    pendingAuto = Number(n) || 0;
+    renderPendingBar();
+  });
   await onEvent("switch-tab", (t: string) => {
     if (["boxes", "archive", "logs"].includes(t)) setTab(t as Tab);
   });
@@ -1126,6 +1396,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
   settings = boot.settings;
   boxes = boot.boxes;
   rules = boot.rules;
+  await refreshPendingAuto();
   extraDirs = [...(rules.extra_dirs || [])];
   applyAppTheme(settings.theme);
   batches = await api.listBatches();

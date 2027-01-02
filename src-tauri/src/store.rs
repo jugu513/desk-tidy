@@ -422,6 +422,42 @@ impl Store {
         self.save_boxes_file()
     }
 
+    /// 按布局方案里的名字匹配盒子，写入新位置尺寸，返回需要移动的窗口列表
+    pub fn apply_layout(&mut self, plan: &LayoutPlan) -> Vec<(String, WindowState)> {
+        let mut used: Vec<String> = Vec::new();
+        let mut out: Vec<(String, WindowState)> = Vec::new();
+        for lb in &plan.boxes {
+            let name = lb.name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let Some(meta) = self
+                .boxes
+                .boxes
+                .iter_mut()
+                .find(|b| !used.contains(&b.id) && b.name.trim() == name)
+            else {
+                continue;
+            };
+            let old = meta.window.clone();
+            let ws = WindowState {
+                x: lb.x.clamp(-20000, 20000),
+                y: lb.y.clamp(-20000, 20000),
+                w: lb.w.clamp(100, 4000),
+                h: lb.h.clamp(80, 4000),
+                monitor: old.as_ref().map(|w| w.monitor.clone()).unwrap_or_default(),
+                scale: old.as_ref().map(|w| w.scale).unwrap_or(1.0),
+            };
+            meta.window = Some(ws.clone());
+            used.push(meta.id.clone());
+            out.push((meta.id.clone(), ws));
+        }
+        if !out.is_empty() {
+            let _ = self.save_boxes_file();
+        }
+        out
+    }
+
     // ---------- 归档规则 ----------
 
     pub fn rules(&self) -> ArchiveRules {
@@ -439,7 +475,11 @@ impl Store {
         let public = paths::public_desktop_dir();
         let policy = self.settings.conflict_policy.as_str();
         match desktop {
-            Some(d) => plan_archive(&self.rules, &d, public.as_deref(), policy, Local::now()),
+            Some(d) => {
+                let mut preview = plan_archive(&self.rules, &d, public.as_deref(), policy, Local::now());
+                crate::archive::fill_hashes(&mut preview.items);
+                preview
+            }
             None => ArchivePreview {
                 items: Vec::new(),
                 skipped: Vec::new(),
@@ -562,6 +602,82 @@ impl Store {
         Ok(batch)
     }
 
+    /// 把盒子里的一个文件移回桌面（写移动日志，可撤销）
+    pub fn return_box_file_to_desktop(&mut self, box_id: &str, name: &str) -> Result<MoveBatch, String> {
+        let (box_name, folder) = {
+            let b = self
+                .boxes
+                .boxes
+                .iter()
+                .find(|b| b.id == box_id)
+                .ok_or_else(|| "盒子不存在".to_string())?;
+            (b.name.clone(), b.folder.clone())
+        };
+        if folder.trim().is_empty() {
+            return Err("这个盒子还没有设置文件夹".into());
+        }
+        if !valid_file_name(name) {
+            return Err("文件名不对".into());
+        }
+        let folder_path = PathBuf::from(&folder);
+        let src = folder_path.join(name);
+        if !src.is_file() {
+            return Err("文件不存在".into());
+        }
+        let desktop = paths::desktop_dir().ok_or_else(|| "找不到桌面目录".to_string())?;
+        if same_dir(&folder_path, &desktop) {
+            return Err("这个盒子就在桌面上".into());
+        }
+        let dst = unique_path(&desktop, name);
+        let pairs = vec![(
+            src.to_string_lossy().to_string(),
+            dst.to_string_lossy().to_string(),
+        )];
+        let policy = self.settings.conflict_policy.clone();
+        let batch = perform_moves("drop", &format!("移回桌面（{box_name}）"), &pairs, &policy, Local::now());
+        self.push_batch(batch.clone())?;
+        Ok(batch)
+    }
+
+    /// 重命名盒子里的文件（写移动日志，可撤销）
+    pub fn rename_box_file(&mut self, box_id: &str, name: &str, new_name: &str) -> Result<MoveBatch, String> {
+        let (box_name, folder) = {
+            let b = self
+                .boxes
+                .boxes
+                .iter()
+                .find(|b| b.id == box_id)
+                .ok_or_else(|| "盒子不存在".to_string())?;
+            (b.name.clone(), b.folder.clone())
+        };
+        if folder.trim().is_empty() {
+            return Err("这个盒子还没有设置文件夹".into());
+        }
+        let new_name = new_name.trim();
+        if new_name.is_empty() || new_name == name {
+            return Err("文件名没有变化".into());
+        }
+        if !valid_file_name(new_name) {
+            return Err("文件名包含不合法的字符".into());
+        }
+        let folder_path = PathBuf::from(&folder);
+        let src = folder_path.join(name);
+        let dst = folder_path.join(new_name);
+        if !src.is_file() {
+            return Err("文件不存在".into());
+        }
+        if dst.exists() {
+            return Err("已有同名文件".into());
+        }
+        let pairs = vec![(
+            src.to_string_lossy().to_string(),
+            dst.to_string_lossy().to_string(),
+        )];
+        let batch = perform_moves("drop", &format!("重命名（{box_name}）"), &pairs, "skip", Local::now());
+        self.push_batch(batch.clone())?;
+        Ok(batch)
+    }
+
     /// 记录本次会新建的相对文件夹（含多级），用于撤回时清理空目录。
     fn collect_new_dirs(root: &Path, rel: &str, out: &mut Vec<String>) {
         let mut cur = root.to_path_buf();
@@ -579,7 +695,7 @@ impl Store {
         }
     }
 
-    /// 执行 AI 智能增强给出的 DSL 计划：只作用于指定盒子文件夹内，移动 / 重命名写入移动日志可撤销，mkdir 不产生移动记录。
+    /// 执行 智能增强给出的 DSL 计划：只作用于指定盒子文件夹内，移动 / 重命名写入移动日志可撤销，mkdir 不产生移动记录。
     pub fn ai_apply_plan(&mut self, box_id: &str, plan: &str) -> Result<AiApplyOutcome, String> {
         let meta = self
             .boxes
@@ -629,7 +745,7 @@ impl Store {
                         return Err("目标已存在".into());
                     }
                     let pairs = vec![(src.to_string_lossy().to_string(), dst.to_string_lossy().to_string())];
-                    let batch = perform_moves("ai", "AI 智能增强", &pairs, &policy, now);
+                    let batch = perform_moves("ai", "智能增强", &pairs, &policy, now);
                     for it in batch.items {
                         if it.status == "moved" {
                             messages.push(format!("已重命名：{from} → {to}"));
@@ -647,7 +763,7 @@ impl Store {
                     }
                     Self::collect_new_dirs(&root, to, &mut created_dirs);
                     let pairs = vec![(src.to_string_lossy().to_string(), dst.to_string_lossy().to_string())];
-                    let batch = perform_moves("ai", "AI 智能增强", &pairs, &policy, now);
+                    let batch = perform_moves("ai", "智能增强", &pairs, &policy, now);
                     for it in batch.items {
                         let actual_name = Path::new(&it.dst)
                             .file_name()
@@ -671,7 +787,7 @@ impl Store {
             let batch = MoveBatch {
                 id: new_batch_id(ts),
                 kind: "ai".into(),
-                title: format!("AI 智能增强（{} 项）", items.len()),
+                title: format!("智能增强（{} 项）", items.len()),
                 created_at: fmt_time(ts),
                 items,
                 undone_at: None,
@@ -770,6 +886,65 @@ impl Store {
         Ok(result)
     }
 
+    /// 把指定文件移到桌面下的 `_重复项` 文件夹，写入移动日志以便撤销。
+    pub fn move_duplicates(&mut self, items: &[DuplicateMove]) -> Result<MoveBatch, String> {
+        if items.is_empty() {
+            return Err("没有要移动的文件".into());
+        }
+        let desktop = paths::desktop_dir().ok_or_else(|| "找不到桌面路径".to_string())?;
+        let public = paths::public_desktop_dir();
+        let dest_dir = desktop.join("_重复项");
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        let mut skipped: Vec<MoveRecord> = Vec::new();
+        for it in items {
+            let src = PathBuf::from(it.src.trim());
+            let name = src.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            let dst = dest_dir.join(&name);
+            let skip = |reason: &str| MoveRecord {
+                src: it.src.clone(),
+                dst: dst.to_string_lossy().to_string(),
+                status: "skipped".into(),
+                message: reason.into(),
+                undone: false,
+                undo_message: String::new(),
+            };
+            let in_desktop = src
+                .parent()
+                .map(|p| same_dir(p, &desktop) || public.as_deref().map(|pd| same_dir(p, pd)).unwrap_or(false))
+                .unwrap_or(false);
+            if !in_desktop {
+                skipped.push(skip("只能移动桌面上的文件"));
+                continue;
+            }
+            if name.is_empty() || !src.is_file() {
+                skipped.push(skip("文件不存在"));
+                continue;
+            }
+            if src.parent().map(|p| same_dir(p, &dest_dir)).unwrap_or(false) {
+                skipped.push(skip("已经在 _重复项 里"));
+                continue;
+            }
+            pairs.push((src.to_string_lossy().to_string(), dst.to_string_lossy().to_string()));
+        }
+        if !pairs.is_empty() {
+            fs::create_dir_all(&dest_dir).map_err(|e| format!("创建文件夹失败: {e}"))?;
+        }
+        let policy = self.settings.conflict_policy.clone();
+        let mut batch = perform_moves(
+            "duplicates",
+            &format!("重复文件（{} 个）", pairs.len()),
+            &pairs,
+            &policy,
+            Local::now(),
+        );
+        if !skipped.is_empty() {
+            skipped.extend(batch.items);
+            batch.items = skipped;
+        }
+        self.push_batch(batch.clone())?;
+        Ok(batch)
+    }
+
     pub fn undo_last(&mut self) -> Result<UndoResult, String> {
         let id = self
             .moves
@@ -808,10 +983,44 @@ impl Store {
         if parse_hhmm(&s.auto_archive_time).is_none() {
             return Err("自动归档时间请填 HH:MM，例如 21:00".into());
         }
+        let mut layouts: Vec<LayoutPlan> = Vec::new();
+        for plan in s.layouts.into_iter() {
+            let name = plan.name.trim().chars().take(20).collect::<String>();
+            if name.is_empty() {
+                continue;
+            }
+            let boxes: Vec<LayoutBox> = plan
+                .boxes
+                .into_iter()
+                .filter_map(|b| {
+                    let bname = b.name.trim().chars().take(40).collect::<String>();
+                    if bname.is_empty() {
+                        return None;
+                    }
+                    Some(LayoutBox {
+                        name: bname,
+                        x: b.x.clamp(-20000, 20000),
+                        y: b.y.clamp(-20000, 20000),
+                        w: b.w.clamp(100, 4000),
+                        h: b.h.clamp(100, 4000),
+                    })
+                })
+                .take(30)
+                .collect();
+            if boxes.is_empty() {
+                continue;
+            }
+            if let Some(pos) = layouts.iter().position(|x| x.name == name) {
+                layouts[pos] = LayoutPlan { name, boxes };
+            } else {
+                layouts.push(LayoutPlan { name, boxes });
+            }
+        }
+        s.layouts = layouts.into_iter().take(5).collect();
         s.ai.mode = crate::ai::valid_mode(&s.ai.mode);
         s.ai.base_url = s.ai.base_url.trim().trim_end_matches('/').to_string();
         if !valid_ai_base_url(&s.ai.base_url) {
-            return Err("为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）".into());
+            return Err("接口地址需使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）".into());
         }
         if s.ai.base_url.chars().count() > 300 {
             return Err("接口地址太长".into());
@@ -1140,6 +1349,8 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn new_store() -> (tempfile::TempDir, Store) {
         let dir = tempdir().unwrap();
         let store = Store::load_at(dir.path().to_path_buf(), Some(dir.path().to_path_buf()));
@@ -1456,6 +1667,7 @@ mod tests {
             source_dir: String::new(),
             overwrite: false,
             conflict_skip: false,
+            hash: String::new(),
         }];
         assert!(store.execute_archive(bad).is_err());
     }
@@ -1548,7 +1760,128 @@ mod tests {
     }
 
     #[test]
+    fn layouts_normalized_and_limited() {
+        let (_dir, mut store) = new_store();
+        let mut plans: Vec<LayoutPlan> = Vec::new();
+        for i in 0..7 {
+            plans.push(LayoutPlan {
+                name: format!("布局{i}"),
+                boxes: vec![LayoutBox {
+                    name: format!("文档 {i}"),
+                    x: 999999,
+                    y: -999999,
+                    w: 5,
+                    h: 9000,
+                }],
+            });
+        }
+        // 重名覆盖、空名与空布局丢弃
+        plans.push(LayoutPlan { name: "布局0".into(), boxes: vec![LayoutBox { name: "文档".into(), x: 10, y: 20, w: 320, h: 400 }] });
+        plans.push(LayoutPlan { name: "  ".into(), boxes: vec![LayoutBox { name: "x".into(), x: 0, y: 0, w: 200, h: 200 }] });
+        plans.push(LayoutPlan { name: "空".into(), boxes: Vec::new() });
+        let saved = store
+            .update_settings(Settings { layouts: plans, auto_archive_preview: true, ..Default::default() })
+            .unwrap();
+        assert!(saved.auto_archive_preview);
+        assert_eq!(saved.layouts.len(), 5);
+        assert_eq!(saved.layouts[0].name, "布局0");
+        // 重名布局被后一条覆盖
+        let b0 = &saved.layouts[0].boxes[0];
+        assert_eq!(b0.name, "文档");
+        assert_eq!(b0.x, 10);
+        assert_eq!(b0.y, 20);
+        assert_eq!(b0.w, 320);
+        assert_eq!(b0.h, 400);
+        // 其余盒子的坐标与尺寸被夹取到合理范围
+        let b1 = &saved.layouts[1].boxes[0];
+        assert_eq!(b1.x, 20_000);
+        assert_eq!(b1.y, -20_000);
+        assert_eq!(b1.w, 100);
+        assert_eq!(b1.h, 4000);
+        assert!(saved.layouts.iter().all(|p| !p.name.trim().is_empty() && !p.boxes.is_empty()));
+    }
+
+    #[test]
+    fn apply_layout_moves_boxes_by_name() {
+        let (dir, mut store) = new_store();
+        let f1 = dir.path().join("盒子\\文档");
+        let f2 = dir.path().join("盒子\\下载");
+        let b1 = make_box(&mut store, "文档", &f1);
+        let b2 = make_box(&mut store, "下载", &f2);
+        store
+            .set_box_window_state(
+                &b1.id,
+                WindowState { x: 1, y: 2, w: 280, h: 320, monitor: "主屏".into(), scale: 1.25 },
+            )
+            .unwrap();
+        let moved = store.apply_layout(&LayoutPlan {
+            name: "工作".into(),
+            boxes: vec![
+                LayoutBox { name: "文档".into(), x: 100, y: 120, w: 360, h: 420 },
+                LayoutBox { name: "下载".into(), x: 500, y: 600, w: 50, h: 99999 },
+                LayoutBox { name: "不存在的盒子".into(), x: 0, y: 0, w: 200, h: 200 },
+            ],
+        });
+        assert_eq!(moved.len(), 2);
+        assert_eq!(moved[0].0, b1.id);
+        assert_eq!(moved[1].0, b2.id);
+        let list = store.list_boxes();
+        let w1 = list.iter().find(|b| b.id == b1.id).unwrap().window.clone().unwrap();
+        assert_eq!((w1.x, w1.y, w1.w, w1.h), (100, 120, 360, 420));
+        // 显示器信息沿用原来的
+        assert_eq!(w1.monitor, "主屏");
+        assert_eq!(w1.scale, 1.25);
+        let w2 = list.iter().find(|b| b.id == b2.id).unwrap().window.clone().unwrap();
+        // 尺寸夹取到 100..4000 与 80..4000
+        assert_eq!((w2.w, w2.h), (100, 4000));
+        // 布局里没有的盒子不动
+        store.set_box_window_state(&b2.id, WindowState { x: 7, y: 8, w: 200, h: 200, monitor: String::new(), scale: 1.0 }).unwrap();
+        let moved2 = store.apply_layout(&LayoutPlan { name: "空".into(), boxes: Vec::new() });
+        assert!(moved2.is_empty());
+        let w2b = store.list_boxes().into_iter().find(|b| b.id == b2.id).unwrap().window.unwrap();
+        assert_eq!((w2b.x, w2b.y), (7, 8));
+    }
+
+    #[test]
+    fn move_duplicates_to_folder_and_undo() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, mut store) = new_store();
+        let desktop = dir.path().join("Desktop2");
+        let public = dir.path().join("PublicDesktop2");
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(&public).unwrap();
+        let a = desktop.join("海报-副本.png");
+        let b = desktop.join("海报.png");
+        fs::write(&a, b"same").unwrap();
+        fs::write(&b, b"same").unwrap();
+        std::env::set_var("DESKTIDY_DESKTOP_DIR", &desktop);
+        std::env::set_var("DESKTIDY_PUBLIC_DESKTOP_DIR", &public);
+        let batch = store
+            .move_duplicates(&[DuplicateMove { src: a.to_string_lossy().to_string() }])
+            .unwrap();
+        assert_eq!(batch.kind, "duplicates");
+        assert_eq!(batch.moved_count(), 1);
+        let dest = desktop.join("_重复项");
+        assert!(dest.join("海报-副本.png").is_file());
+        assert!(!a.exists());
+        assert!(b.is_file());
+        // 撤销后移回桌面
+        let res = store.undo_batch(&batch.id).unwrap();
+        assert_eq!(res.restored, 1);
+        assert!(a.is_file());
+        // 桌面外的文件跳过
+        let outside = dir.path().join("外面.txt");
+        fs::write(&outside, b"x").unwrap();
+        let batch2 = store
+            .move_duplicates(&[DuplicateMove { src: outside.to_string_lossy().to_string() }])
+            .unwrap();
+        assert_eq!(batch2.moved_count(), 0);
+        assert!(outside.is_file());
+    }
+
+    #[test]
     fn move_broken_shortcuts_only_moves_and_is_undoable() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (dir, mut store) = new_store();
         let desktop = dir.path().join("Desktop");
         let public = dir.path().join("PublicDesktop");
@@ -1768,7 +2101,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap_err();
-        assert_eq!(err, "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）");
+        assert_eq!(err, "接口地址需使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）");
         assert!(store
             .update_settings(Settings {
                 ai: AiSettings {

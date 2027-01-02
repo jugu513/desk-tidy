@@ -1,6 +1,6 @@
 [package]
 name = "desktidy"
-version = "0.1.0"
+version = "0.1.1"
 description = "桌面整理"
 authors = ["DeskTidy"]
 edition = "2021"

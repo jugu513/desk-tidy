@@ -94,9 +94,12 @@ pub fn run() {
             commands::hide_all_boxes,
             commands::toggle_all_boxes,
             commands::set_box_window_state,
+            commands::apply_layout,
             commands::open_box_folder,
             commands::open_box_file,
             commands::drop_files_to_box,
+            commands::return_box_file_to_desktop,
+            commands::rename_box_file,
             commands::find_broken_shortcuts,
             commands::move_broken_shortcuts,
             commands::get_rules,
@@ -108,6 +111,10 @@ pub fn run() {
             commands::ai_history_list,
             commands::ai_history_undo,
             commands::list_batches,
+            commands::confirm_auto_archive,
+            commands::pending_auto_archive,
+            commands::cancel_auto_archive,
+            commands::move_duplicates,
             commands::undo_batch,
             commands::undo_last,
             commands::window_ready,
@@ -173,6 +180,28 @@ pub fn run() {
                         use tauri::Emitter;
                         let _ = backup_handle.emit("data-changed", ());
                     }
+                }
+            });
+
+            // 失效快捷方式：启动后 20 秒检查一次，之后每 24 小时一次，只在托盘提示数量
+            let broken_handle = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                loop {
+                    let enabled = broken_handle
+                        .state::<AppState>()
+                        .store
+                        .lock()
+                        .map(|s| s.settings.broken_check_daily)
+                        .unwrap_or(false);
+                    if enabled {
+                        let count = std::thread::spawn(crate::shortcuts::find_broken_shortcuts)
+                            .join()
+                            .map(|v| v.len())
+                            .unwrap_or(0);
+                        crate::tray::set_broken_tip(&broken_handle, count);
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(24 * 60 * 60));
                 }
             });
 

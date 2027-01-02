@@ -355,7 +355,7 @@ move "报告.docx" -> "文档/2026"
         let batches = store.list_batches();
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].kind, "ai");
-        assert!(batches[0].title.contains("AI 智能增强"));
+        assert!(batches[0].title.contains("智能增强"));
         assert_eq!(batches[0].moved_count(), 2);
 
         let undo = store.undo_batch(&batches[0].id).unwrap();
@@ -393,7 +393,7 @@ move "报告.docx" -> "文档/2026"
         let batches = store.list_batches();
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].kind, "ai");
-        assert_eq!(batches[0].title, "AI 智能增强（2 项）");
+        assert_eq!(batches[0].title, "智能增强（2 项）");
         assert_eq!(batches[0].moved_count(), 2);
 
         let undo = store.undo_batch(&batches[0].id).unwrap();

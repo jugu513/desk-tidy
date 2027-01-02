@@ -162,6 +162,25 @@ pub fn set_box_window_state(state: State<'_, AppState>, id: String, win_state: W
     store.set_box_window_state(&id, win_state)
 }
 
+/// 套用布局方案：按盒子名匹配，逐个移动窗口并保存新位置
+#[tauri::command]
+pub fn apply_layout(app: AppHandle, state: State<'_, AppState>, plan: LayoutPlan) -> Result<usize, String> {
+    let moved = {
+        let mut store = lock_store(&state)?;
+        store.apply_layout(&plan)
+    };
+    for (id, ws) in &moved {
+        if let Some(win) = app.get_webview_window(&format!("box-{id}")) {
+            let _ = win.set_position(tauri::PhysicalPosition::new(ws.x, ws.y));
+            let _ = win.set_size(tauri::PhysicalSize::new(ws.w, ws.h));
+        }
+    }
+    if !moved.is_empty() {
+        emit_changed(&app, &["boxes-changed"]);
+    }
+    Ok(moved.len())
+}
+
 #[tauri::command]
 pub fn open_box_folder(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     let folder = {
@@ -210,6 +229,37 @@ pub fn drop_files_to_box(app: AppHandle, state: State<'_, AppState>, id: String,
     let batch = {
         let mut store = lock_store(&state)?;
         store.drop_to_box(&id, &paths)?
+    };
+    emit_changed(&app, &["boxes-changed", "logs-changed"]);
+    Ok(batch)
+}
+
+#[tauri::command]
+pub fn return_box_file_to_desktop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<MoveBatch, String> {
+    let batch = {
+        let mut store = lock_store(&state)?;
+        store.return_box_file_to_desktop(&id, &name)?
+    };
+    emit_changed(&app, &["boxes-changed", "logs-changed"]);
+    Ok(batch)
+}
+
+#[tauri::command]
+pub fn rename_box_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+    new_name: String,
+) -> Result<MoveBatch, String> {
+    let batch = {
+        let mut store = lock_store(&state)?;
+        store.rename_box_file(&id, &name, &new_name)?
     };
     emit_changed(&app, &["boxes-changed", "logs-changed"]);
     Ok(batch)
@@ -305,7 +355,7 @@ fn ai_system_prompt(box_name: &str, folder: &str, files: &[FileEntry], total: us
     let folder_data = wrap_data(folder);
     let list_data = wrap_data(&format!("{list_text}{more}"));
     format!(
-        "你是桌面整理工具的「AI 智能增强」，负责把整理指令变成可执行的 DSL 计划。\n\
+        "你是桌面整理工具的「智能增强」，负责把整理指令变成可执行的 DSL 计划。\n\
 只输出 DSL，每行一个操作，不要输出解释、不要输出 Markdown 代码围栏。\n\
 \n\
 可用操作（作用域仅限当前盒子文件夹）：\n\
@@ -390,7 +440,7 @@ pub async fn ai_plan_tidy(
         Ok(plan)
     })
     .await
-    .map_err(|e| format!("AI 智能增强执行失败：{e}"))?
+    .map_err(|e| format!("智能增强执行失败：{e}"))?
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -525,7 +575,7 @@ pub fn ai_history_undo(app: AppHandle, state: State<'_, AppState>, id: String) -
 /// 后台线程每 30 秒调一次：开启自动归档、到点且当天没执行过，就按当前规则归档一批。
 pub fn auto_archive_tick(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let items = {
+    let (items, need_confirm) = {
         let mut store = lock_store(&state)?;
         let s = store.settings.clone();
         if !archive::auto_archive_due(
@@ -538,10 +588,18 @@ pub fn auto_archive_tick(app: &AppHandle) -> Result<(), String> {
         }
         // 先记下今天已执行，避免执行失败或没有文件时每 30 秒重复扫描
         store.mark_auto_archive(&crate::mover::now_str())?;
-        store.preview_archive().items
+        (store.preview_archive().items, s.auto_archive_preview)
     };
     if items.is_empty() {
         install::log_startup("自动归档：没有符合规则的文件");
+        return Ok(());
+    }
+    if need_confirm {
+        let count = items.len();
+        *state.pending_auto_archive.lock().unwrap() = Some(items);
+        use tauri::Emitter;
+        let _ = app.emit("auto-archive-pending", count);
+        install::log_startup(&format!("自动归档：待确认 {count} 个文件"));
         return Ok(());
     }
     let batch = {
@@ -552,6 +610,56 @@ pub fn auto_archive_tick(app: &AppHandle) -> Result<(), String> {
     install::log_startup(&format!("自动归档：移动 {moved} 个文件"));
     emit_changed(app, &["boxes-changed", "logs-changed"]);
     Ok(())
+}
+
+/// 确认执行暂存的自动归档预览项
+#[tauri::command]
+pub fn confirm_auto_archive(app: AppHandle, state: State<'_, AppState>) -> Result<MoveBatch, String> {
+    let items = state
+        .pending_auto_archive
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or_else(|| "没有待确认的自动归档".to_string())?;
+    let batch = {
+        let mut store = lock_store(&state)?;
+        store.execute_archive_auto(items)?
+    };
+    let moved = batch.items.iter().filter(|i| i.status == "moved").count();
+    install::log_startup(&format!("自动归档：确认并移动 {moved} 个文件"));
+    emit_changed(&app, &["boxes-changed", "logs-changed"]);
+    Ok(batch)
+}
+
+/// 当前待确认的自动归档文件数（0 表示没有）
+#[tauri::command]
+pub fn pending_auto_archive(state: State<'_, AppState>) -> Result<usize, String> {
+    let guard = state.pending_auto_archive.lock().map_err(|_| "数据被占用，请重试".to_string())?;
+    Ok(guard.as_ref().map(|v| v.len()).unwrap_or(0))
+}
+
+/// 放弃本次自动归档
+#[tauri::command]
+pub fn cancel_auto_archive(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    *state.pending_auto_archive.lock().unwrap() = None;
+    use tauri::Emitter;
+    let _ = app.emit("auto-archive-pending", 0usize);
+    Ok(())
+}
+
+/// 把重复文件移到桌面下的 `_重复项` 文件夹，写入移动日志可撤销
+#[tauri::command]
+pub fn move_duplicates(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    items: Vec<DuplicateMove>,
+) -> Result<MoveBatch, String> {
+    let batch = {
+        let mut store = lock_store(&state)?;
+        store.move_duplicates(&items)?
+    };
+    emit_changed(&app, &["boxes-changed", "logs-changed"]);
+    Ok(batch)
 }
 
 #[tauri::command]

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 浏览器 mock 交互测试：先 npm run build，再跑本脚本。
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +35,13 @@ async function waitServer() {
   throw new Error("preview server not ready");
 }
 
+try {
+  const snapOut = execFileSync(process.execPath, ["--experimental-strip-types", join(ROOT, "dev", "snap-test.mjs")], { encoding: "utf8" });
+  check(snapOut.includes("全部通过"), "吸附计算：8px 内贴边、超阈值不吸、多目标取最近");
+} catch (e) {
+  fail(`吸附计算失败：${String(e && e.stderr ? e.stderr : e)}`);
+}
+
 const server = spawn(join(ROOT, "node_modules/.bin/vite"), ["preview", "--port", String(PORT), "--strictPort", "--host", "127.0.0.1"], {
   cwd: ROOT,
   stdio: "ignore",
@@ -66,7 +73,7 @@ try {
     return { font: body.fontFamily, size: body.fontSize, lh: body.lineHeight, btnH: btn.height, btnR: btn.borderRadius };
   });
   check(baseStyle.font.includes("Microsoft YaHei UI") && baseStyle.size === "14px" && baseStyle.lh === "21px", "统一字体栈与正文 14px / 1.5");
-  check(baseStyle.btnH === "32px" && baseStyle.btnR === "8px", "按钮统一 32px 高、8px 圆角");
+  check(baseStyle.btnH === "32px" && baseStyle.btnR === "6px", "按钮统一 32px 高、6px 圆角");
   check((await page.locator(".box-item").count()) === 2, "管理窗口显示 2 个示例盒子");
   check((await page.locator(".box-item strong").first().textContent()) === "工作", "第一个盒子名称是 工作");
   check((await page.locator(".box-item .box-path").first().textContent()).includes("Desktop\\工作"), "盒子显示文件夹路径");
@@ -491,13 +498,13 @@ try {
     localStorage.setItem(k, JSON.stringify(s));
   }, { k: KEY, prev: prevConflict });
 
-  // 5.3 AI 智能增强：Esc 关闭、生成计划、复核授权、确认执行后弹窗保持打开
+  // 5.3 智能增强：Esc 关闭、生成计划、复核授权、确认执行后弹窗保持打开
   await page.click('.nav-item[data-tab="boxes"]');
   await page.waitForSelector('[data-act="ai-enhance"]');
   await page.click('[data-act="ai-enhance"]');
   await page.waitForSelector(".ai-modal");
-  check((await page.locator(".ai-modal h3").textContent()) === "AI 智能增强", "打开 AI 智能增强弹窗");
-  check((await page.locator(".ai-tip").textContent()).includes("选一个盒子，输入整理要求"), "AI 弹窗说明简短平实");
+  check((await page.locator(".ai-modal h3").textContent()) === "智能增强", "打开 智能增强弹窗");
+  check((await page.locator(".ai-tip").textContent()).includes("选中盒子，确认后执行"), "AI 弹窗说明简短平实");
   await page.waitForFunction(() => (document.querySelector(".ai-history-list")?.textContent || "").includes("还没有操作记录。"));
   check(true, "AI 操作记录为空时提示简短");
   const modalStyle = await page.evaluate(() => {
@@ -505,14 +512,14 @@ try {
     const cs = getComputedStyle(el);
     return { width: el.getBoundingClientRect().width, radius: cs.borderRadius };
   });
-  check(modalStyle.width <= 520 && modalStyle.radius === "12px", "AI 弹窗宽度不超过 520px、圆角 12px");
+  check(modalStyle.width <= 520 && modalStyle.radius === "8px", "AI 弹窗宽度不超过 520px、圆角 8px");
   check(await page.evaluate(() => document.activeElement?.classList.contains("ai-box")), "AI 弹窗打开聚焦首个可聚焦元素");
   const ariaLabelled = await page.evaluate(() => {
     const dlg = document.querySelector(".ai-modal");
     const id = dlg?.getAttribute("aria-labelledby") || "";
     return { id, text: id ? document.getElementById(id)?.textContent || "" : "" };
   });
-  check(!!ariaLabelled.id && ariaLabelled.text === "AI 智能增强", "弹窗 aria-labelledby 自动关联标题");
+  check(!!ariaLabelled.id && ariaLabelled.text === "智能增强", "弹窗 aria-labelledby 自动关联标题");
   for (let i = 0; i < 16; i++) await page.keyboard.press("Tab");
   check(await page.evaluate(() => !!document.activeElement?.closest(".ai-modal")), "Tab 焦点不逃出弹窗");
   await page.keyboard.press("Shift+Tab");
@@ -528,11 +535,11 @@ try {
   await page.click(".ai-generate");
   await page.waitForFunction(() => (document.querySelector(".ai-plan")?.textContent || "").includes("mkdir"));
   const plan1 = await page.locator(".ai-plan").textContent();
-  check(plan1.includes('mkdir "工作"'), "AI 智能增强生成 mkdir 计划");
-  check((await page.locator(".ai-review").textContent()).includes("检查通过"), "AI 智能增强显示检查通过");
+  check(plan1.includes('mkdir "工作"'), "智能增强生成 mkdir 计划");
+  check((await page.locator(".ai-review").textContent()).includes("检查通过"), "智能增强显示检查通过");
   check(await page.locator(".ai-review.pass").count() === 1, "复核状态只用文字色区分");
   const choice1 = await page.locator(".ai-choice").textContent();
-  check(choice1.includes("策略：新建文件夹并把文件移进去") && choice1.includes("3 轮"), "AI 智能增强显示策略和含选择轮的轮数");
+  check(choice1.includes("策略：新建文件夹并把文件移进去") && choice1.includes("3 轮"), "智能增强显示策略和含选择轮的轮数");
   // 改指令后旧计划立即作废、确认按钮禁用
   await page.fill(".ai-input", "把文件整理到 文档 文件夹");
   await page.waitForTimeout(60);
@@ -578,8 +585,8 @@ try {
   await page.click(".ai-generate");
   await page.waitForFunction(() => (document.querySelector(".ai-plan")?.textContent || "").includes("move"));
   const plan2 = await page.locator(".ai-plan").textContent();
-  check(plan2.includes('move "周报.docx" -> "文档"'), "AI 智能增强生成 move 计划");
-  check((await page.locator(".ai-choice").textContent()).includes("策略：按文件类型分类移动到对应子文件夹"), "AI 智能增强显示 tidy 策略");
+  check(plan2.includes('move "周报.docx" -> "文档"'), "智能增强生成 move 计划");
+  check((await page.locator(".ai-choice").textContent()).includes("策略：按文件类型分类移动到对应子文件夹"), "智能增强显示 tidy 策略");
   await page.click(".ai-confirm");
   await page.waitForFunction((k) => {
     const s = JSON.parse(localStorage.getItem(k));
@@ -593,8 +600,8 @@ try {
     const docArr = s.folders["C:\\Users\\你\\Desktop\\工作\\文档"] || [];
     return { boxNames: boxArr.map((f) => f.name), docNames: docArr.map((f) => f.name), batch: s.batches[0] };
   }, KEY);
-  check(afterAi.docNames.includes("周报.docx") && !afterAi.boxNames.includes("周报.docx"), "AI 智能增强移动文件到 文档 文件夹");
-  check(afterAi.batch.kind === "ai" && afterAi.batch.title.includes("AI 智能增强"), "AI 智能增强写入移动日志");
+  check(afterAi.docNames.includes("周报.docx") && !afterAi.boxNames.includes("周报.docx"), "智能增强移动文件到 文档 文件夹");
+  check(afterAi.batch.kind === "ai" && afterAi.batch.title.includes("智能增强"), "智能增强写入移动日志");
 
   // 5.4 AI 操作记录与撤回（弹窗保持打开）
   check((await page.locator(".ai-history-item").count()) === 2, "AI 操作记录显示 2 条");
@@ -632,6 +639,102 @@ try {
   await page.click('.ai-modal [data-v="cancel"]');
   await page.waitForFunction(() => document.querySelectorAll(".ai-modal").length === 0);
 
+  // 5b. 重复项移到 _重复项 与自动归档确认
+  await page.evaluate((k) => {
+    const s = JSON.parse(localStorage.getItem(k));
+    s.desktop.push({ name: "旅行照片 - 副本.jpg", is_dir: false, size: 2300 * 1024, modified: new Date().toISOString(), ext: "jpg" });
+    localStorage.setItem(k, JSON.stringify(s));
+  }, KEY);
+  await page.click('.nav-item[data-tab="archive"]');
+  await page.waitForSelector("#preview-btn");
+  await page.click("#preview-btn");
+  await page.waitForSelector("#dup-move-btn");
+  const dupBtnText = await page.locator("#dup-move-btn").textContent();
+  check(dupBtnText.includes("其余移到 _重复项（1 个）"), "归档预览把副本归为可能重复并提供移动按钮");
+  await page.click("#dup-move-btn");
+  await page.waitForSelector('.modal-box [data-v="1"]');
+  check((await page.locator(".modal-box h3").textContent()) === "其余移到 _重复项", "移动重复项前弹出确认");
+  await page.click('.modal-box [data-v="1"]');
+  await page.waitForFunction((k) => (JSON.parse(localStorage.getItem(k)).folders["C:\\Users\\你\\Desktop\\_重复项"] || []).length > 0, KEY, { timeout: 5000 });
+  await page.waitForFunction(() => !document.querySelector("#dup-move-btn"), null, { timeout: 5000 }).catch(() => {});
+  const afterDup = await page.evaluate((k) => {
+    const s = JSON.parse(localStorage.getItem(k));
+    return {
+      dup: (s.folders["C:\\Users\\你\\Desktop\\_重复项"] || []).map((f) => f.name),
+      desktop: s.desktop.map((f) => f.name),
+      batch: s.batches[0],
+    };
+  }, KEY);
+  check(afterDup.dup.includes("旅行照片 - 副本.jpg") && !afterDup.desktop.includes("旅行照片 - 副本.jpg"), "重复副本移到 桌面\\_重复项，桌面不再有");
+  check(afterDup.batch.kind === "duplicates" && afterDup.batch.items[0].status === "moved", "移动重复项写入移动日志");
+  check(!(await page.locator("#dup-move-btn").count()), "移动后重复提示消失");
+  await page.click("#app-toast .toast-act");
+  await page.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).desktop.some((f) => f.name === "旅行照片 - 副本.jpg"), KEY, { timeout: 5000 });
+  const afterDupUndo = await page.evaluate((k) => {
+    const s = JSON.parse(localStorage.getItem(k));
+    return {
+      batch: s.batches.find((b) => b.kind === "duplicates"),
+      dup: (s.folders["C:\\Users\\你\\Desktop\\_重复项"] || []).map((f) => f.name),
+    };
+  }, KEY);
+  check(!!afterDupUndo.batch.undone_at && !afterDupUndo.dup.includes("旅行照片 - 副本.jpg"), "撤销重复项移动：副本回到桌面");
+
+  // 自动归档确认条：忽略
+  const mkPending = (name, size) => ({
+    src: "C:\\Users\\你\\Desktop\\" + name,
+    dst: "C:\\Users\\你\\Desktop\\整理\\文档\\" + name,
+    name,
+    category: "文档",
+    size,
+    modified: new Date().toISOString(),
+    age_days: 0,
+    renamed: false,
+    from_public: false,
+    source_dir: "C:\\Users\\你\\Desktop",
+    overwrite: false,
+    conflict_skip: false,
+  });
+  await page.evaluate(
+    ({ k, items }) => {
+      const s = JSON.parse(localStorage.getItem(k));
+      s.pendingAutoArchive = items;
+      localStorage.setItem(k, JSON.stringify(s));
+    },
+    { k: KEY, items: [mkPending("会议纪要.docx", 24576), mkPending("预算表.xlsx", 18432)] },
+  );
+  await page.reload();
+  await page.waitForSelector("#auto-pending-bar:not(.hidden)");
+  check((await page.locator("#auto-pending-text").textContent()).includes("2 个文件等待自动归档"), "自动归档待确认提示条显示文件数");
+  await page.click("#auto-pending-skip");
+  await page.waitForFunction(() => document.querySelector("#auto-pending-bar")?.classList.contains("hidden"), null, { timeout: 5000 });
+  check((await page.evaluate((k) => JSON.parse(localStorage.getItem(k)).pendingAutoArchive.length, KEY)) === 0, "忽略后清空待确认项");
+
+  // 自动归档确认条：执行
+  await page.evaluate(
+    ({ k, items }) => {
+      const s = JSON.parse(localStorage.getItem(k));
+      s.pendingAutoArchive = items;
+      localStorage.setItem(k, JSON.stringify(s));
+    },
+    { k: KEY, items: [mkPending("预算表.xlsx", 18432)] },
+  );
+  await page.reload();
+  await page.waitForSelector("#auto-pending-bar:not(.hidden)");
+  await page.click("#auto-pending-go");
+  await page.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).pendingAutoArchive.length === 0, KEY, { timeout: 5000 });
+  const afterConfirm = await page.evaluate((k) => {
+    const s = JSON.parse(localStorage.getItem(k));
+    return {
+      doc: (s.folders["C:\\Users\\你\\Desktop\\整理\\文档"] || []).map((f) => f.name),
+      desktop: s.desktop.map((f) => f.name),
+      batch: s.batches[0],
+      hidden: document.querySelector("#auto-pending-bar")?.classList.contains("hidden"),
+    };
+  }, KEY);
+  check(afterConfirm.doc.includes("预算表.xlsx") && !afterConfirm.desktop.includes("预算表.xlsx"), "确认后按规则移动文件");
+  check(afterConfirm.batch.kind === "archive" && afterConfirm.batch.items[0].status === "moved", "确认自动归档写入移动日志");
+  check(afterConfirm.hidden === true, "确认后提示条隐藏");
+
   // 6. 设置窗口
   const settings = await ctx.newPage();
   attach(settings, "settings");
@@ -665,13 +768,62 @@ try {
   await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.auto_archive_enabled === false, KEY);
   check(true, "自动归档可以关闭");
 
-  // AI 智能增强设置：三档模式保存
+  // 自动归档前确认、每日检查与布局方案
+  check(!(await settings.locator("#set-auto-archive-preview").isChecked()), "自动归档前确认默认关闭");
+  await settings.locator("#set-auto-archive-preview").check();
+  await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.auto_archive_preview === true, KEY);
+  check(true, "自动归档前确认开关保存");
+  await settings.locator("#set-auto-archive-preview").uncheck();
+  await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.auto_archive_preview === false, KEY);
+  check(await settings.locator("#set-broken-check").isChecked(), "每日检查失效快捷方式默认开启");
+  await settings.locator("#set-broken-check").uncheck();
+  await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.broken_check_daily === false, KEY);
+  await settings.locator("#set-broken-check").check();
+  await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.broken_check_daily === true, KEY);
+  check(true, "每日检查开关保存");
+
+  await settings.evaluate((k) => {
+    const s = JSON.parse(localStorage.getItem(k));
+    s.boxes[0].window = { x: 100, y: 120, w: 280, h: 320, monitor: "", scale: 1 };
+    s.boxes[1].window = { x: 420, y: 120, w: 280, h: 320, monitor: "", scale: 1 };
+    localStorage.setItem(k, JSON.stringify(s));
+  }, KEY);
+  await settings.fill("#layout-new-name", "工作");
+  await settings.click("#save-layout");
+  await settings.waitForSelector(".layout-row");
+  const savedLayout = await settings.evaluate((k) => JSON.parse(localStorage.getItem(k)).settings.layouts, KEY);
+  check(savedLayout.length === 1 && savedLayout[0].name === "工作" && savedLayout[0].boxes.length === 2, "保存当前摆放为布局方案");
+  check((await settings.locator(".layout-row .muted-line").textContent()).includes("2 个盒子"), "布局列表显示盒子数量");
+  check((await settings.locator(".layout-row .layout-name").inputValue()) === "工作", "布局列表显示方案名");
+  await settings.fill('[data-layout-name="0"]', "演示");
+  await settings.press('[data-layout-name="0"]', "Tab");
+  await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.layouts[0].name === "演示", KEY, { timeout: 5000 });
+  await settings.waitForFunction(() => document.querySelector(".layout-row .layout-name")?.value === "演示", null, { timeout: 5000 }).catch(() => {});
+  check((await settings.locator(".layout-row .layout-name").inputValue()) === "演示", "布局可以改名");
+  await settings.evaluate((k) => {
+    const s = JSON.parse(localStorage.getItem(k));
+    s.boxes[0].window = { x: 0, y: 0, w: 200, h: 200, monitor: "", scale: 1 };
+    localStorage.setItem(k, JSON.stringify(s));
+  }, KEY);
+  await settings.click('[data-layout-apply="0"]');
+  await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).boxes[0].window.x === 100, KEY, { timeout: 5000 });
+  const appliedWin = await settings.evaluate((k) => JSON.parse(localStorage.getItem(k)).boxes[0].window, KEY);
+  check(appliedWin.x === 100 && appliedWin.y === 120 && appliedWin.w === 280 && appliedWin.h === 320, "套用布局：盒子回到保存的位置和尺寸");
+  check((await settings.locator("#app-toast").textContent()).includes("已按「演示」归位 2 个盒子"), "套用布局后有提示");
+  await settings.click('[data-layout-del="0"]');
+  await settings.waitForSelector('.modal-box [data-v="1"]');
+  await settings.click('.modal-box [data-v="1"]');
+  await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.layouts.length === 0, KEY, { timeout: 5000 });
+  await settings.waitForFunction(() => !document.querySelector(".layout-row"), null, { timeout: 5000 }).catch(() => {});
+  check((await settings.locator(".layout-row").count()) === 0, "删除布局后列表清空");
+
+  // 智能增强设置：三档模式保存
   await settings.click('.nav-item[data-tab="ai"]');
   await settings.waitForSelector("#ai-mode-seg");
   check((await settings.locator("#save-ai").textContent()) === "保存设置", "AI 设置页保存按钮叫「保存设置」");
   const aiPanelText = await settings.locator("#content").textContent();
   check(aiPanelText.includes("启用") && aiPanelText.includes("不读图片") && aiPanelText.includes("备份和导出时不带密钥"), "AI 设置页保留必要说明");
-  check((await settings.locator("#ai-mode-seg .seg-btn.on").textContent()) === "标准", "AI 智能增强默认标准模式");
+  check((await settings.locator("#ai-mode-seg .seg-btn.on").textContent()) === "标准", "智能增强默认标准模式");
   // 未保存的接口草稿不应因模式点击保存重绘而丢失
   await settings.fill("#ai-base", "https://api.example.com/v1");
   await settings.fill("#ai-model", "draft-model");
@@ -704,7 +856,7 @@ try {
   await settings.waitForTimeout(120);
   await settings.click('[data-ai-mode="standard"]');
   await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.ai.mode === "standard", KEY);
-  check(true, "AI 智能增强切回标准模式并即时保存");
+  check(true, "智能增强切回标准模式并即时保存");
   await settings.waitForTimeout(120);
   // mock 自定义接口校验与 Rust 文案一致
   await settings.fill("#ai-base", "https://api.example.com/v1");
@@ -729,7 +881,7 @@ try {
   await settings.click("#save-ai");
   await settings.waitForTimeout(100);
   const baseErrToast = (await settings.locator("#app-toast").textContent()) || "";
-  check(baseErrToast.includes("为了安全") && baseErrToast.includes("https://"), "设置页拒绝非 https 接口地址");
+  check(baseErrToast.includes("接口地址需使用 https://"), "设置页拒绝非 https 接口地址");
   const badBaseSaved = await settings.evaluate((k) => JSON.parse(localStorage.getItem(k)).settings.ai.base_url, KEY);
   check(badBaseSaved === "", "非法接口地址没有写入设置");
   await settings.fill("#ai-base", "");

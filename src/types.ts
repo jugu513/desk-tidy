@@ -103,6 +103,26 @@ export interface Settings {
   auto_archive_time: string;
   last_auto_archive: string | null;
   ai: AiSettings;
+  layouts: LayoutPlan[];
+  auto_archive_preview: boolean;
+  broken_check_daily: boolean;
+}
+
+export interface LayoutBox {
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface LayoutPlan {
+  name: string;
+  boxes: LayoutBox[];
+}
+
+export interface DuplicateMove {
+  src: string;
 }
 
 export interface CategoryRule {
@@ -143,6 +163,7 @@ export interface ArchiveItem {
   source_dir: string;
   overwrite: boolean;
   conflict_skip: boolean;
+  hash?: string;
 }
 
 export interface SkippedItem {
@@ -171,7 +192,7 @@ export interface MoveRecord {
 
 export interface MoveBatch {
   id: string;
-  kind: "archive" | "drop" | "shortcuts" | "ai";
+  kind: "archive" | "drop" | "shortcuts" | "ai" | "duplicates";
   title: string;
   created_at: string;
   items: MoveRecord[];

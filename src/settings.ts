@@ -25,7 +25,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <div class="brand"><span class="brand-mark">${iconSvg("gear", 18)}</span><span>设置</span></div>
         <nav class="nav">
           <button class="nav-item" data-tab="general">通用</button>
-          <button class="nav-item" data-tab="ai">AI 智能增强</button>
+          <button class="nav-item" data-tab="ai">智能增强</button>
           <button class="nav-item" data-tab="appearance">外观</button>
           <button class="nav-item" data-tab="data">数据</button>
           <button class="nav-item" data-tab="about">关于</button>
@@ -91,6 +91,21 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     if (tab === "about") renderAbout();
   }
 
+  function layoutListHtml(): string {
+    const plans = settings?.layouts || [];
+    if (!plans.length) return `<div class="muted-line">还没有保存的布局。</div>`;
+    return `<div class="layout-list">${plans
+      .map(
+        (p, i) => `<div class="layout-row" data-layout="${i}">
+          <input type="text" class="layout-name" data-layout-name="${i}" value="${escapeHtml(p.name)}" maxlength="20" />
+          <span class="muted-line">${p.boxes.length} 个盒子</span>
+          <button class="btn btn-sm" data-layout-apply="${i}">套用</button>
+          <button class="btn btn-sm" data-layout-del="${i}">删除</button>
+        </div>`,
+      )
+      .join("")}</div>`;
+  }
+
   function renderGeneral(): void {
     const s = settings!;
     const policyHint =
@@ -117,20 +132,33 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           </div>
         </div>
         <p class="panel-sub">${policyHint}</p>
-        <label class="switch-row"><div><b>每天自动归档</b><span>默认关闭。到点后按当前归档规则整理，写入移动日志，可撤销</span></div>
+        <label class="switch-row"><div><b>每天自动归档</b><span>到点后按当前规则整理，可撤销</span></div>
           <input type="checkbox" id="set-auto-archive" ${s.auto_archive_enabled ? "checked" : ""} /></label>
         <div class="form-grid">
           <label>自动归档时间（HH:MM）<input type="time" id="set-auto-archive-time" value="${escapeHtml(s.auto_archive_time)}" /></label>
         </div>
-        <p class="panel-sub">默认关闭。开启后程序在后台每 30 秒检查一次，到点且当天还没执行过就自动归档一次；结果写进移动日志和启动日志。</p>
+        <label class="switch-row"><div><b>自动归档前先确认</b><span>到点先列出要移动的文件，确认后才动</span></div>
+          <input type="checkbox" id="set-auto-archive-preview" ${s.auto_archive_preview ? "checked" : ""} /></label>
+        <p class="panel-sub">开启后到点自动归档一次，结果写入移动日志。</p>
+      </div>
+      <div class="panel">
+        <h3>布局方案</h3>
+        <p class="panel-sub">把当前各盒子的位置和大小存成方案，换场景时一键套用。最多 5 套。</p>
+        ${layoutListHtml()}
+        <div class="row-input"><input type="text" id="layout-new-name" placeholder="布局名称，例如 工作" maxlength="20" /><button class="btn" id="save-layout">保存当前摆放</button></div>
+      </div>
+      <div class="panel">
+        <h3>检查</h3>
+        <label class="switch-row"><div><b>每天检查失效快捷方式</b><span>只在托盘提示数量，不自动移动</span></div>
+          <input type="checkbox" id="set-broken-check" ${s.broken_check_daily ? "checked" : ""} /></label>
       </div>
       <div class="panel">
         <h3>全局热键</h3>
-        <p class="panel-sub">显示 / 隐藏全部盒子。例如 <code>Ctrl+Alt+D</code>，需要包含修饰键（Ctrl / Alt / Shift）。</p>
+        <p class="panel-sub">显示 / 隐藏全部盒子，例如 <code>Ctrl+Alt+D</code>，需含修饰键。</p>
         <div class="form-grid">
           <label>显示 / 隐藏全部盒子<input type="text" id="hk-toggle" value="${escapeHtml(s.hotkey_toggle_all)}" /></label>
         </div>
-        <div class="row-actions"><button class="btn btn-primary" id="save-hotkeys">保存热键</button></div>
+        <div class="row-actions"><button class="btn" id="save-hotkeys">保存热键</button></div>
         ${hotkeyErrors.length ? `<div class="error-box">${hotkeyErrors.map((e) => `<div>${escapeHtml(e)}</div>`).join("")}</div>` : ""}
       </div>
       <div class="panel">
@@ -149,15 +177,15 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     const aiModel = aiDraft ? aiDraft.model : ai.model;
     const aiKey = aiDraft ? aiDraft.api_key : ai.api_key;
     content.innerHTML = `
-      <header class="topbar"><div><h1>AI 智能增强</h1><p class="sub">选盒子、输入整理要求，生成计划并检查，确认后执行</p></div></header>
+      <header class="topbar"><div><h1>智能增强</h1><p class="sub">选盒子，输入要求，确认后执行</p></div></header>
       <div class="panel">
         <h3>启用</h3>
-        <label class="switch-row"><div><b>启用</b><span>关闭后，管理窗口点「AI 智能增强」会提示「AI 智能增强未开启，请先到设置里开启」</span></div>
+        <label class="switch-row"><div><b>启用</b><span>关闭后入口不可用</span></div>
           <input type="checkbox" id="ai-enabled" ${aiEnabled ? "checked" : ""} /></label>
       </div>
       <div class="panel">
         <h3>模式</h3>
-        <p class="panel-sub">快速=一轮完成；标准=生成后复核一轮（默认）；精准=多轮复核直到通过</p>
+        <p class="panel-sub">快速：一轮；标准：复核一轮（默认）；精准：多轮复核</p>
         <div class="seg" id="ai-mode-seg">
           <button class="seg-btn ${mode === "fast" ? "on" : ""}" data-ai-mode="fast">快速</button>
           <button class="seg-btn ${mode === "standard" ? "on" : ""}" data-ai-mode="standard">标准</button>
@@ -166,21 +194,21 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       </div>
       <div class="panel">
         <h3>接口</h3>
-        <p class="panel-sub">默认用内置免费模型（讯飞星火 lite），和北风、微信读书个人版共用同一套配置，留空即可。换自己的模型时填下面三项（OpenAI 兼容的 /chat/completions 接口）。</p>
+        <p class="panel-sub">留空使用内置模型（讯飞星火 lite），或填写自己的 OpenAI 兼容接口。</p>
         <div class="form-grid">
-          <label>接口地址<input type="text" id="ai-base" placeholder="留空用内置：https://spark-api-open.xf-yun.com/v1" value="${escapeHtml(aiBase)}" /></label>
-          <label>模型<input type="text" id="ai-model" placeholder="留空用内置：lite" value="${escapeHtml(aiModel)}" /></label>
-          <label>密钥<input type="password" id="ai-key" placeholder="留空用内置密钥" value="${escapeHtml(aiKey)}" /></label>
+          <label>接口地址<input type="text" id="ai-base" placeholder="留空使用内置地址" value="${escapeHtml(aiBase)}" /></label>
+          <label>模型<input type="text" id="ai-model" placeholder="留空使用内置模型" value="${escapeHtml(aiModel)}" /></label>
+          <label>密钥<input type="password" id="ai-key" placeholder="留空使用内置密钥" value="${escapeHtml(aiKey)}" /></label>
         </div>
         <p class="panel-sub">只做纯文本，不读图片；密钥只保存在本机 settings.json，备份和导出时不带密钥。</p>
-        <div class="row-actions"><button class="btn btn-primary" id="save-ai">保存设置</button></div>
+        <div class="row-actions"><button class="btn" id="save-ai">保存设置</button></div>
       </div>`;
   }
 
   function renderAppearance(): void {
     const s = settings!;
     content.innerHTML = `
-      <header class="topbar"><div><h1>外观</h1><p class="sub">主题、盒子默认颜色和盒子里的显示方式</p></div></header>
+      <header class="topbar"><div><h1>外观</h1><p class="sub">主题和盒子外观</p></div></header>
       <div class="panel">
         <h3>主题</h3>
         <div class="seg" id="theme-seg">
@@ -211,7 +239,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     const s = settings!;
     const u = usage;
     content.innerHTML = `
-      <header class="topbar"><div><h1>数据</h1><p class="sub">所有内容都在本机，不上传</p></div>
+      <header class="topbar"><div><h1>数据</h1><p class="sub">数据保存在本机</p></div>
         <div class="toolbar"><button class="btn" id="refresh-usage">刷新占用</button></div></header>
       <div class="panel">
         <h3>占用</h3>
@@ -230,7 +258,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           <div><span>桌面</span><code>${escapeHtml(u?.paths.desktop_dir || "")}</code><button class="btn btn-sm" data-folder="desktop">打开</button></div>
         </div>
         <div class="row-actions wrap">
-          <button class="btn btn-primary" id="backup-now">立即备份</button>
+          <button class="btn" id="backup-now">备份</button>
           <button class="btn" id="export-all">导出数据（zip）</button>
           <button class="btn" id="import-all">导入数据（zip）</button>
           <button class="btn" id="clear-backups">清理旧备份</button>
@@ -239,12 +267,12 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       </div>
       <div class="panel">
         <h3>修改数据文件夹</h3>
-        <p class="panel-sub">默认在 AppData。改到别的文件夹时，请选一个空文件夹，现有的盒子、规则和日志会一起移过去。</p>
+        <p class="panel-sub">改目录时请选空文件夹，现有数据会移过去。</p>
         <div class="row-input"><input type="text" id="new-data-dir" placeholder="例如 D:\\桌面整理数据" value="${escapeHtml(s.data_dir || "")}" /><button class="btn" id="apply-data-dir">应用</button></div>
       </div>
       <div class="panel danger-zone">
         <h3>卸载</h3>
-        <p class="panel-sub">删除桌面、开始菜单、启动文件夹里的快捷方式和程序本体。之后会询问是否同时删除数据。</p>
+        <p class="panel-sub">删除快捷方式和程序本体，之后可选择是否保留数据。</p>
         <button class="btn btn-danger" id="uninstall-btn">卸载桌面整理</button>
       </div>`;
   }
@@ -255,7 +283,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <div class="toolbar"><button class="btn" id="check-update">检查更新</button></div></header>
       <div class="panel">
         <h3>${APP_NAME}</h3>
-        <p class="panel-sub">桌面分区盒子和归档。只移动文件，不删除文件；每次移动都记日志，可以整批撤销。不联网也能用。</p>
+        <p class="panel-sub">桌面分区盒与自动归档。只移动文件，可整批撤销。</p>
         <div class="update-result" id="update-result"></div>
       </div>
       <div class="panel">
@@ -306,7 +334,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       if (latest && versionNewer(latest, APP_VERSION)) {
         const rawUrl = String(data.html_url || "");
         const safeUrl = /^https:\/\/github\.com\/jugu513\/desk-tidy\//.test(rawUrl) ? rawUrl : RELEASES_PAGE;
-        box.innerHTML = `发现新版本 v${escapeHtml(latest)} <button class="btn btn-sm" data-url="${escapeHtml(safeUrl)}">去下载</button>`;
+        box.innerHTML = `发现新版本 v${escapeHtml(latest)} <button class="btn btn-sm" data-url="${escapeHtml(safeUrl)}">下载</button>`;
       } else {
         box.textContent = "已经是最新版本。";
       }
@@ -541,6 +569,63 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       })();
       return;
     }
+    const applyLayoutBtn = t.closest("[data-layout-apply]") as HTMLElement | null;
+    if (applyLayoutBtn?.dataset.layoutApply != null) {
+      const i = Number(applyLayoutBtn.dataset.layoutApply);
+      const plan = settings?.layouts?.[i];
+      if (!plan) return;
+      void api
+        .applyLayout(plan)
+        .then((n) => toast(n > 0 ? `已按「${plan.name}」归位 ${n} 个盒子` : `「${plan.name}」里没有匹配的盒子`))
+        .catch((err) => toast(String(err)));
+      return;
+    }
+    const delLayoutBtn = t.closest("[data-layout-del]") as HTMLElement | null;
+    if (delLayoutBtn?.dataset.layoutDel != null) {
+      const i = Number(delLayoutBtn.dataset.layoutDel);
+      const plan = settings?.layouts?.[i];
+      if (!plan) return;
+      void (async () => {
+        const ok = await modalConfirm({
+          title: "删除布局",
+          message: `删除布局「${plan.name}」？盒子本身不受影响。`,
+          confirmText: "删除",
+          danger: true,
+        });
+        if (!ok) return;
+        void save({ layouts: (settings?.layouts || []).filter((_, k) => k !== i) }, "布局已删除");
+      })();
+      return;
+    }
+    if (id === "save-layout") {
+      const input = document.getElementById("layout-new-name") as HTMLInputElement | null;
+      const name = (input?.value || "").trim();
+      if (!name) {
+        toast("先填布局名称");
+        input?.focus();
+        return;
+      }
+      void (async () => {
+        try {
+          const list = await api.listBoxes();
+          const boxes = list
+            .filter((b) => b.visible && b.window)
+            .map((b) => ({ name: b.name, x: b.window!.x, y: b.window!.y, w: b.window!.w, h: b.window!.h }));
+          if (!boxes.length) {
+            toast("还没有能保存位置的盒子");
+            return;
+          }
+          const cur = settings?.layouts || [];
+          const plan = { name, boxes };
+          const idx = cur.findIndex((p) => p.name === name);
+          const next = idx >= 0 ? cur.map((p, k) => (k === idx ? plan : p)) : [...cur, plan];
+          void save({ layouts: next }, `已保存布局「${name}」`);
+        } catch (err) {
+          toast(String(err));
+        }
+      })();
+      return;
+    }
     if (id === "uninstall-btn") {
       void openUninstallDialog();
       return;
@@ -558,6 +643,20 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     if (t.id === "set-confirm-drop") void save({ confirm_drop: (t as HTMLInputElement).checked }, "已保存");
     if (t.id === "set-pinned") void save({ default_pinned: (t as HTMLInputElement).checked });
     if (t.id === "set-auto-archive") void save({ auto_archive_enabled: (t as HTMLInputElement).checked }, "已保存");
+    if (t.id === "set-auto-archive-preview") void save({ auto_archive_preview: (t as HTMLInputElement).checked }, "已保存");
+    if (t.id === "set-broken-check") void save({ broken_check_daily: (t as HTMLInputElement).checked }, "已保存");
+    const layoutNameInput = t.closest("[data-layout-name]") as HTMLInputElement | null;
+    if (layoutNameInput?.dataset.layoutName != null) {
+      const i = Number(layoutNameInput.dataset.layoutName);
+      const v = layoutNameInput.value.trim();
+      if (!v) {
+        toast("布局名称不能为空");
+        render();
+        return;
+      }
+      const next = (settings?.layouts || []).map((p, k) => (k === i ? { ...p, name: v } : p));
+      void save({ layouts: next }, "布局已改名");
+    }
     if (t.id === "set-auto-archive-time") {
       const v = (t as HTMLInputElement).value.trim();
       if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) {

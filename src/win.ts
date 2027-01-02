@@ -76,6 +76,17 @@ export async function currentRect(): Promise<WinRect | null> {
   }
 }
 
+export async function currentMonitorRect(): Promise<{ x: number; y: number; w: number; h: number } | null> {
+  if (!isTauri) return null;
+  try {
+    const mon = await tauriCurrentMonitor();
+    if (!mon) return null;
+    return { x: mon.position.x, y: mon.position.y, w: mon.size.width, h: mon.size.height };
+  } catch {
+    return null;
+  }
+}
+
 export async function setPhysicalPos(x: number, y: number): Promise<void> {
   if (!isTauri) return;
   try {

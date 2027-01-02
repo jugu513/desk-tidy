@@ -55,7 +55,7 @@ fn default_ai_mode() -> String {
     "standard".into()
 }
 
-/// AI 智能增强设置：默认用内置免费模型（讯飞星火 lite），接口地址 / 模型 / 密钥留空就用内置。
+/// 智能增强设置：默认用内置免费模型（讯飞星火 lite），接口地址 / 模型 / 密钥留空就用内置。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AiSettings {
     #[serde(default = "default_true")]
@@ -286,6 +286,46 @@ pub struct Settings {
     pub last_auto_archive: Option<String>,
     #[serde(default)]
     pub ai: AiSettings,
+    /// 布局方案：记录每个盒子的名字与窗口位置，最多 5 套
+    #[serde(default)]
+    pub layouts: Vec<LayoutPlan>,
+    /// 自动归档前先确认
+    #[serde(default)]
+    pub auto_archive_preview: bool,
+    /// 每天检查一次失效快捷方式，只在托盘提示数量
+    #[serde(default = "default_true")]
+    pub broken_check_daily: bool,
+}
+
+/// 布局方案里的一个盒子位置
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct LayoutBox {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
+    #[serde(default)]
+    pub w: u32,
+    #[serde(default)]
+    pub h: u32,
+}
+
+/// 布局方案：名称 + 各盒子位置
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct LayoutPlan {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub boxes: Vec<LayoutBox>,
+}
+
+/// 重复文件移入 `_重复项` 的请求项
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct DuplicateMove {
+    #[serde(default)]
+    pub src: String,
 }
 
 impl Default for Settings {
@@ -308,6 +348,9 @@ impl Default for Settings {
             auto_archive_time: default_auto_archive_time(),
             last_auto_archive: None,
             ai: AiSettings::default(),
+            layouts: Vec::new(),
+            auto_archive_preview: false,
+            broken_check_daily: true,
         }
     }
 }
@@ -429,6 +472,9 @@ pub struct ArchiveItem {
     pub overwrite: bool,
     #[serde(default)]
     pub conflict_skip: bool,
+    /// 同大小候选的内容哈希（FNV-1a 64，十六进制）；空表示未计算或已降级
+    #[serde(default)]
+    pub hash: String,
 }
 
 #[derive(Serialize, Clone, Debug)]

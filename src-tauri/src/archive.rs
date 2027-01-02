@@ -268,6 +268,7 @@ pub fn plan_archive(
                 source_dir: source_dir.clone(),
                 overwrite,
                 conflict_skip,
+                hash: String::new(),
             });
         }
     }
@@ -279,6 +280,49 @@ pub fn plan_archive(
         desktop_dir: desktop.to_string_lossy().to_string(),
         public_dir: public.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         conflict_policy: policy,
+    }
+}
+
+/// 读取文件内容计算 FNV-1a 64 哈希；用于同大小候选的精确归组
+pub fn file_hash(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut f = fs::File::open(path).ok()?;
+    let mut buf = [0u8; 8192];
+    let mut h: u64 = 0xcbf29ce484222325;
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        for b in &buf[..n] {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    Some(format!("{h:016x}"))
+}
+
+/// 给同大小（出现 2 次以上）的条目补内容哈希；候选超过 200 个时整批跳过（界面退回按大小提示）
+pub fn fill_hashes(items: &mut [ArchiveItem]) {
+    let mut size_count: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    for it in items.iter() {
+        if it.size > 0 {
+            *size_count.entry(it.size).or_insert(0) += 1;
+        }
+    }
+    let candidates: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| it.size > 0 && size_count.get(&it.size).copied().unwrap_or(0) > 1)
+        .map(|(i, _)| i)
+        .collect();
+    if candidates.is_empty() || candidates.len() > 200 {
+        return;
+    }
+    for i in candidates {
+        if let Some(h) = file_hash(Path::new(&items[i].src)) {
+            items[i].hash = h;
+        }
     }
 }
 
@@ -842,4 +886,51 @@ mod tests {
         // 上次记录损坏按没执行过处理
         assert!(auto_archive_due(true, "21:00", Some("bad"), at(21, 0)));
     }
+    #[test]
+    fn file_hash_groups_same_content_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.txt");
+        let c = dir.path().join("c.txt");
+        fs::write(&a, b"same content").unwrap();
+        fs::write(&b, b"same content").unwrap();
+        fs::write(&c, b"diff content").unwrap();
+        let ha = file_hash(&a).unwrap();
+        assert_eq!(ha, file_hash(&b).unwrap());
+        assert_ne!(ha, file_hash(&c).unwrap());
+        assert!(file_hash(&dir.path().join("missing.txt")).is_none());
+
+        let mk = |name: &str, src: &Path, size: u64| ArchiveItem {
+            src: src.to_string_lossy().to_string(),
+            dst: format!("dst/{name}"),
+            name: name.into(),
+            category: "文档".into(),
+            size,
+            modified: String::new(),
+            age_days: 0,
+            renamed: false,
+            from_public: false,
+            source_dir: String::new(),
+            overwrite: false,
+            conflict_skip: false,
+            hash: String::new(),
+        };
+        // 同大小：a/b 内容相同，c 同大小但内容不同
+        let mut items = vec![mk("a.txt", &a, 12), mk("b.txt", &b, 12), mk("c.txt", &c, 12)];
+        fill_hashes(&mut items);
+        assert!(all_hashed(&items));
+        let ha = items[0].hash.clone();
+        assert_eq!(ha, items[1].hash);
+        assert_ne!(ha, items[2].hash);
+
+        // 大小不同不算候选，不计算哈希
+        let mut items = vec![mk("a.txt", &a, 12), mk("c.txt", &c, 99)];
+        fill_hashes(&mut items);
+        assert!(items.iter().all(|i| i.hash.is_empty()));
+    }
+
+    fn all_hashed(items: &[ArchiveItem]) -> bool {
+        items.iter().all(|i| !i.hash.is_empty())
+    }
+
 }
