@@ -85,13 +85,17 @@ function isSystemFile(name: string): boolean {
   return lower === "desktop.ini" || lower === "thumbs.db" || lower === ".ds_store" || lower.startsWith("~$");
 }
 
+const WIN_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
 function sanitizeFolder(raw: string, fallback: string): string {
-  const s = raw
+  let s = raw
     .trim()
-    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "")
+    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f-\u009f]/g, "")
     .replace(/^\.+|\.+$/g, "")
     .trim();
-  return s || fallback;
+  if (!s) return fallback;
+  if (WIN_RESERVED_NAME.test(s)) s = `_${s}`;
+  return s;
 }
 
 function mkFile(name: string, sizeKB: number, ageDays: number, now: number): T.FileEntry {
@@ -358,7 +362,8 @@ function ruleMatches(c: T.CategoryRule, name: string, size: number, ageDays: num
 }
 
 function classify(rules: T.ArchiveRules, name: string, size: number, ageDays: number): { category: string; folder: string } | null {
-  const older = Math.max(1, Number(rules.older_days) || 1);
+  const rawOlder = Number(rules.older_days);
+  const older = Number.isFinite(rawOlder) && rawOlder >= 0 ? rawOlder : 1;
   if (rules.by_time && ageDays >= older) {
     return { category: "归档", folder: sanitizeFolder(rules.older_folder, "归档") };
   }
@@ -883,8 +888,9 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     }
     case "save_box": {
       const inp: T.BoxInput = args.input || { name: "" };
-      const name = String(inp.name || "").trim().slice(0, 40);
-      if (!name) throw new Error("名称不能为空");
+      const rawName = String(inp.name || "").trim();
+      if (!rawName) throw new Error("名称不能为空");
+      const name = Array.from(rawName).slice(0, 40).join("");
       const folder = String(inp.folder || "").trim() || joinPath(DESKTOP, sanitizeFolder(name, "盒子"));
       s.folders[folder] = s.folders[folder] || [];
       if (inp.id) {
@@ -1130,7 +1136,8 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       return s.rules;
     case "save_rules": {
       const r: T.ArchiveRules = { ...defaultRules(), ...(args.rules || {}) };
-      r.older_days = Math.min(3650, Math.max(1, Number(r.older_days) || 1));
+      const rawOlderDays = Number(r.older_days);
+      r.older_days = Number.isFinite(rawOlderDays) && rawOlderDays >= 0 ? Math.min(3650, Math.round(rawOlderDays)) : 1;
       r.older_folder = sanitizeFolder(r.older_folder, "归档");
       r.target_root = String(r.target_root || "").trim();
       const extraSeen = new Set<string>();
@@ -1246,7 +1253,8 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     case "save_settings": {
       const old = s.settings;
       const next = { ...s.settings, ...args.settings, last_backup: old.last_backup, data_dir: old.data_dir, last_auto_archive: old.last_auto_archive };
-      next.hotkey_toggle_all = String(next.hotkey_toggle_all || "").trim() || "Ctrl+Alt+D";
+      next.hotkey_toggle_all = String(next.hotkey_toggle_all || "").trim();
+      if (!next.hotkey_toggle_all) throw new Error("热键不能为空");
       next.box_view = next.box_view === "grid" ? "grid" : "list";
       next.theme = ["light", "dark", "system"].includes(next.theme) ? next.theme : "system";
       next.conflict_policy = ["rename", "skip", "overwrite"].includes(next.conflict_policy) ? next.conflict_policy : "rename";
@@ -1260,6 +1268,10 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       if (ai.base_url.length > 300) throw new Error("接口地址太长");
       if (Array.from(ai.model).length > 60) throw new Error("模型名太长，最多 60 个字符");
       if (Array.from(ai.api_key).length > 200) throw new Error("密钥太长");
+      if (ai.base_url) {
+        if (!ai.api_key) throw new Error("自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型");
+        if (!ai.model) throw new Error("自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型");
+      }
       next.ai = ai;
       s.settings = next;
       save(s);
@@ -1275,7 +1287,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       const backupsBytes = (s.settings.last_backup ? 1 : 0) * 1024;
       return {
         paths: mockPaths(),
-        data_bytes: raw.length,
+        data_bytes: new TextEncoder().encode(raw).length,
         backups_bytes: backupsBytes,
         backup_count: s.settings.last_backup ? 1 : 0,
         webview_bytes: 0,

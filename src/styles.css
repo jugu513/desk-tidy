@@ -148,7 +148,11 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-fa
 }
 .box-main { flex: 1; min-width: 0; cursor: pointer; }
 .box-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.box-head strong { font-size: 14px; }
+.box-head strong {
+  font-size: 14px; min-width: 0; max-width: 100%;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; overflow-wrap: anywhere;
+}
 .box-path { color: var(--muted); font-size: 12px; margin: 2px 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .box-meta { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
 .file-chip { background: var(--panel-2); border-radius: var(--radius-sm); padding: 1px 6px; font-size: 12px; color: var(--muted); max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -283,6 +287,9 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-fa
 .shortcut-target { display: block; color: var(--muted); font-size: 12px; word-break: break-all; }
 .modal-form label { margin-bottom: 10px; }
 .modal-form input, .modal-form select { width: 100%; }
+.name-row { display: flex; align-items: center; gap: 8px; }
+.modal-form .name-row input { flex: 1; width: auto; }
+.name-count { color: var(--muted); font-size: 12px; white-space: nowrap; flex: none; }
 .modal-form .field-row { margin: 8px 0; }
 .modal-form .field-row input[type="range"] { flex: 1; accent-color: var(--accent); }
 .modal-form .row-input input { flex: 1; width: auto; }
@@ -377,7 +384,8 @@ html.view-box, html.view-box body { background: transparent !important; overflow
 .box-foot { height: 22px; flex: none; display: flex; align-items: center; padding: 0 10px; border-top: 1px solid var(--line, rgba(0, 0, 0, .08)); }
 .box-folder { font-size: 11px; opacity: .6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; width: 100%; }
 .box-menu {
-  position: absolute; top: 34px; right: 6px; width: 228px; max-height: calc(100% - 44px); overflow-y: auto;
+  position: absolute; top: 34px; left: 6px; right: 6px;
+  width: auto; max-width: 228px; max-height: calc(100% - 40px); overflow-y: auto; overscroll-behavior: contain;
   background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px;
   box-shadow: var(--shadow); padding: 10px; z-index: 20; font-size: 13px;
 }

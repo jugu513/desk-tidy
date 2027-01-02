@@ -1,3 +1,15 @@
+export const BOX_NAME_MAX = 40;
+export const WIN_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+export function validateBoxName(raw: string): string | null {
+  const name = raw.trim();
+  if (!name) return "名称不能为空";
+  if (Array.from(name).length > BOX_NAME_MAX) return `名称最多 ${BOX_NAME_MAX} 个字符`;
+  if (/[<>:"/\\|?*\u0000-\u001f\u007f-\u009f]/.test(name)) return "名称不能包含 \\ / : * ? \" < > | 等非法字符";
+  if (WIN_RESERVED_NAME.test(name)) return "名称不能使用 Windows 保留设备名（如 CON、PRN、AUX、NUL、COM1、LPT1）";
+  return null;
+}
+
 export function escapeHtml(s: string): string {
   return s
     .replace(/&/g, "&amp;")
@@ -38,23 +50,59 @@ export function toast(message: string, ms = 2400): void {
 const modalStack: Array<{ wrap: HTMLElement; close: () => void }> = [];
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+let dialogTitleSeq = 0;
+
+function visibleFocusables(wrap: HTMLElement): HTMLElement[] {
+  return Array.from(wrap.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => el.getClientRects().length > 0);
+}
 
 function onModalKeydown(e: KeyboardEvent): void {
-  if (e.key !== "Escape" || !modalStack.length) return;
+  if (!modalStack.length) return;
   const top = modalStack[modalStack.length - 1];
   if (!top.wrap.isConnected) {
     modalStack.pop();
     if (!modalStack.length) document.removeEventListener("keydown", onModalKeydown);
     return;
   }
-  e.preventDefault();
-  top.close();
+  if (e.key === "Escape") {
+    e.preventDefault();
+    top.close();
+    return;
+  }
+  if (e.key !== "Tab") return;
+  const items = visibleFocusables(top.wrap);
+  if (!items.length) {
+    e.preventDefault();
+    return;
+  }
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement as HTMLElement | null;
+  if (!active || !items.includes(active)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+    return;
+  }
+  if (e.shiftKey && active === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && active === last) {
+    e.preventDefault();
+    first.focus();
+  }
 }
 
-/// 挂载模态框：Esc 关闭、打开时聚焦首个可聚焦元素、关闭后还原焦点；返回幂等的关闭函数。
+/// 挂载模态框：Esc 关闭、Tab 焦点陷阱、标题关联、打开时聚焦首个可聚焦元素、关闭后还原焦点；返回幂等的关闭函数。
 export function openModal(wrap: HTMLElement, onClose?: () => void): () => void {
   const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   document.body.appendChild(wrap);
+  wrap.querySelectorAll<HTMLElement>('.modal-box[role="dialog"]').forEach((dlg) => {
+    if (dlg.hasAttribute("aria-label") || dlg.hasAttribute("aria-labelledby")) return;
+    const heading = dlg.querySelector<HTMLElement>("h2, h3");
+    if (!heading) return;
+    if (!heading.id) heading.id = `dlg-title-${++dialogTitleSeq}`;
+    dlg.setAttribute("aria-labelledby", heading.id);
+  });
   let closed = false;
   const close = () => {
     if (closed) return;
@@ -68,7 +116,11 @@ export function openModal(wrap: HTMLElement, onClose?: () => void): () => void {
   };
   modalStack.push({ wrap, close });
   if (modalStack.length === 1) document.addEventListener("keydown", onModalKeydown);
-  const first = wrap.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) || wrap.querySelector<HTMLElement>(".modal-box");
+  const first =
+    wrap.querySelector<HTMLElement>("[data-autofocus]") ||
+    wrap.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ||
+    wrap.querySelector<HTMLElement>(".modal-box") ||
+    wrap;
   if (first) {
     if (!/^(BUTTON|INPUT|SELECT|TEXTAREA|A)$/.test(first.tagName) && !first.hasAttribute("tabindex")) first.setAttribute("tabindex", "-1");
     first.focus();

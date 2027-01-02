@@ -1,4 +1,4 @@
-use crate::mover::{sanitize_folder_name, valid_file_name};
+use crate::mover::{is_reserved_device_name, sanitize_folder_name, valid_file_name};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -107,6 +107,9 @@ fn safe_direct_name(raw: &str) -> Result<String, String> {
     }
     if !valid_file_name(t) {
         return Err(format!("名称无效：{t}"));
+    }
+    if is_reserved_device_name(t) {
+        return Ok(format!("_{t}"));
     }
     Ok(t.to_string())
 }
@@ -438,6 +441,28 @@ move "报告.docx" -> "文档/2026"
         assert!(!folder.parent().unwrap().join("外面").exists());
         let err = store.ai_apply_plan(&box_id, "move \"不存在.txt\" -> \"文档\"").unwrap_err();
         assert!(err.contains("找不到要移动的文件"));
+    }
+
+    #[test]
+    fn safe_direct_name_prefixes_reserved_devices() {
+        assert_eq!(safe_direct_name("CON").unwrap(), "_CON");
+        assert_eq!(safe_direct_name("con.txt").unwrap(), "_con.txt");
+        assert_eq!(safe_direct_name("COM1").unwrap(), "_COM1");
+        assert_eq!(safe_direct_name("LPT9.log").unwrap(), "_LPT9.log");
+        assert_eq!(safe_direct_name("NUL").unwrap(), "_NUL");
+        assert_eq!(safe_direct_name("报告.docx").unwrap(), "报告.docx");
+        assert_eq!(safe_direct_name("com0").unwrap(), "com0");
+        assert!(safe_direct_name("..").is_err());
+        assert!(safe_direct_name("").is_err());
+        // 计划里新建/重命名为保留名时自动加前缀
+        let ops = parse_plan("mkdir \"CON\"\nrename \"a.txt\" -> \"NUL.txt\"").unwrap();
+        assert_eq!(
+            ops,
+            vec![
+                Op::Mkdir { path: "_CON".into() },
+                Op::Rename { from: "a.txt".into(), to: "_NUL.txt".into() },
+            ]
+        );
     }
 
     #[test]

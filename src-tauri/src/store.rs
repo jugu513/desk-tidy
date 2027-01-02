@@ -1649,7 +1649,7 @@ mod tests {
         r.older_folder = "旧".into();
         r.by_time = false;
         let saved = store.save_rules(r).unwrap();
-        assert_eq!(saved.older_days, 1);
+        assert_eq!(saved.older_days, 0);
         assert!(!saved.by_time);
         let reloaded = Store::load_at(store.root_dir.clone(), Some(store.data_dir.clone()));
         assert!(!reloaded.rules.by_time);

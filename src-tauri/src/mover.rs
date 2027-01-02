@@ -81,7 +81,21 @@ pub fn valid_file_name(name: &str) -> bool {
         && !t.chars().any(|c| c.is_control())
 }
 
-/// 去掉非法字符，得到能用的文件夹名
+/// Windows 保留设备名：CON / PRN / AUX / NUL / COM1-9 / LPT1-9（忽略大小写，可带扩展名）
+pub fn is_reserved_device_name(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    let stem = lower.split('.').next().unwrap_or("").trim();
+    if matches!(stem, "con" | "prn" | "aux" | "nul") {
+        return true;
+    }
+    let bytes = stem.as_bytes();
+    if bytes.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) {
+        return matches!(bytes[3], b'1'..=b'9');
+    }
+    false
+}
+
+/// 去掉非法字符，得到能用的文件夹名；保留设备名自动加 `_` 前缀
 pub fn sanitize_folder_name(raw: &str, fallback: &str) -> String {
     let mut s: String = raw
         .trim()
@@ -95,6 +109,9 @@ pub fn sanitize_folder_name(raw: &str, fallback: &str) -> String {
     if s.is_empty() || s == "." || s == ".." {
         fallback.to_string()
     } else {
+        if is_reserved_device_name(&s) {
+            s.insert(0, '_');
+        }
         s
     }
 }
@@ -344,5 +361,26 @@ mod tests {
         assert!(is_system_file("~$报告.docx"));
         assert!(!is_system_file("报告.docx"));
         assert!(!is_system_file("desktop.ini.bak"));
+    }
+
+    #[test]
+    fn sanitize_folder_name_prefixes_reserved_devices() {
+        assert_eq!(sanitize_folder_name("CON", "x"), "_CON");
+        assert_eq!(sanitize_folder_name("con.txt", "x"), "_con.txt");
+        assert_eq!(sanitize_folder_name("PRN", "x"), "_PRN");
+        assert_eq!(sanitize_folder_name("aux.tar.gz", "x"), "_aux.tar.gz");
+        assert_eq!(sanitize_folder_name("NUL", "x"), "_NUL");
+        assert_eq!(sanitize_folder_name("COM1", "x"), "_COM1");
+        assert_eq!(sanitize_folder_name("lpt9.log", "x"), "_lpt9.log");
+        // 非保留名不受影响
+        assert_eq!(sanitize_folder_name("com0", "x"), "com0");
+        assert_eq!(sanitize_folder_name("COM10", "x"), "COM10");
+        assert_eq!(sanitize_folder_name("console", "x"), "console");
+        assert_eq!(sanitize_folder_name("工作", "x"), "工作");
+        assert_eq!(sanitize_folder_name("  ..  ", "归档"), "归档");
+        assert!(is_reserved_device_name("CON"));
+        assert!(is_reserved_device_name("lpt1.txt"));
+        assert!(!is_reserved_device_name("lpt0"));
+        assert!(is_reserved_device_name("nul.log.txt"));
     }
 }

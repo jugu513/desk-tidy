@@ -205,6 +205,95 @@ check(
 check(settingsTs.includes(">保存设置</button>") && !settingsTs.includes("保存 AI 智能增强设置"), "设置页保存按钮文案简短");
 check(readme.includes("检查通过") && readme.includes("需确认") && faq.includes("检查通过") && faq.includes("需确认"), "文档同步复核标签文案");
 
+// 审查修复回归断言
+check(
+  managerTs.includes("snapshot") &&
+    managerTs.includes("指令已修改，请重新生成计划") &&
+    managerTs.includes('addEventListener("input"') &&
+    managerTs.includes("clearPlan"),
+  "AI 计划与指令快照绑定，改指令作废旧计划",
+);
+check(
+  managerTs.includes("conflict_skip") &&
+    managerTs.includes("目标位置已有同名文件，按当前策略跳过") &&
+    managerTs.includes("selectable") &&
+    managerTs.includes("另有 ${skipCount} 个将跳过") &&
+    managerTs.includes("indeterminate"),
+  "归档预览冲突跳过项不可选、全选与计数只算可选",
+);
+check(
+  stylesCss.includes("left: 6px; right: 6px;") &&
+    stylesCss.includes("max-width: 228px") &&
+    stylesCss.includes("overscroll-behavior: contain") &&
+    read("src-tauri/src/windows.rs").includes(".min_inner_size(220.0, 220.0)"),
+  "盒子菜单自适应窄宽度且窗口最小 220×220",
+);
+check(
+  settingsTs.includes("saveChain") &&
+    settingsTs.includes("模式已保存") &&
+    !settingsTs.includes("aiModeDraft") &&
+    settingsTs.includes("captureAiDraft"),
+  "设置保存串行化，AI 模式点击即保存并保留表单草稿",
+);
+check(
+  uiTs.includes("getClientRects().length > 0") &&
+    uiTs.includes("aria-labelledby") &&
+    uiTs.includes("data-autofocus") &&
+    uiTs.includes("validateBoxName"),
+  "弹窗焦点陷阱、标题关联、优先聚焦与名称校验",
+);
+check(
+  managerTs.includes("aria-label") &&
+    managerTs.includes("删除盒子 ${escapeHtml(b.name)}") &&
+    boxTs.includes('role="button" tabindex="0"') &&
+    boxTs.includes('addEventListener("keydown"') &&
+    boxTs.includes("visibilitychange"),
+  "图标按钮 aria-label、文件项键盘可达、菜单失焦关闭",
+);
+check(
+  managerTs.includes("rejectRuleInput") &&
+    managerTs.includes("最小大小不能大于最大大小") &&
+    managerTs.includes("numOrNull") &&
+    managerTs.includes("olderDays = n"),
+  "归档规则非法数字拒绝并聚焦输入框",
+);
+check(
+  managerTs.includes("validateBoxName") &&
+    managerTs.includes('maxlength="${BOX_NAME_MAX}"') &&
+    managerTs.includes("name-count") &&
+    managerTs.includes("t.dataset.v === \"cancel\"") &&
+    !managerTs.includes("t === wrap || t.dataset.v === \"cancel\""),
+  "盒子名称校验与字数显示，遮罩点击不关闭表单",
+);
+check(
+  mockTs.includes("自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型") &&
+    mockTs.includes("自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型") &&
+    mockTs.includes('throw new Error("热键不能为空")') &&
+    mockTs.includes("new TextEncoder().encode(raw).length"),
+  "mock 自定义接口/热键校验与字节统计对齐 Rust",
+);
+check(
+  mockTs.includes("WIN_RESERVED_NAME") &&
+    read("src-tauri/src/mover.rs").includes("is_reserved_device_name") &&
+    read("src-tauri/src/dsl.rs").includes("is_reserved_device_name") &&
+    read("src-tauri/src/mover.rs").includes("sanitize_folder_name_prefixes_reserved_devices") &&
+    read("src-tauri/src/dsl.rs").includes("safe_direct_name_prefixes_reserved_devices"),
+  "Windows 保留名在 mock / Rust 统一加前缀并有单测",
+);
+check(
+  settingsTs.includes("AbortController") &&
+    settingsTs.includes("8000") &&
+    settingsTs.includes("^https:\\/\\/github\\.com\\/jugu513\\/desk-tidy\\/") &&
+    stylesCss.includes("-webkit-line-clamp: 2") &&
+    boxTs.includes("nameEl.title = box.name"),
+  "更新检查超时/域名校验与长文本截断",
+);
+check(
+  mockTs.includes('if (/重命名|改名|改为|改成/.test(t)) return "rename"') &&
+    mockTs.includes('if (/新建|创建/.test(t)) return "folder"'),
+  "mock 策略判断不是逗号表达式死代码",
+);
+
 // 脚本语法
 for (const f of ["dev/check.mjs", "dev/ui-test.mjs"]) {
   const r = spawnSync(process.execPath, ["--check", join(root, f)], { encoding: "utf8" });

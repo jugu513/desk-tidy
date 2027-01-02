@@ -70,10 +70,41 @@ try {
   check((await page.locator(".box-item").count()) === 2, "管理窗口显示 2 个示例盒子");
   check((await page.locator(".box-item strong").first().textContent()) === "工作", "第一个盒子名称是 工作");
   check((await page.locator(".box-item .box-path").first().textContent()).includes("Desktop\\工作"), "盒子显示文件夹路径");
+  const iconAria = await page.evaluate(() => {
+    const card = document.querySelector(".box-item");
+    const eye = card?.querySelector('[data-act="toggle-visible"]');
+    const del = card?.querySelector('[data-act="delete-box"]');
+    return {
+      eye: eye?.getAttribute("aria-label") || "",
+      eyeTitle: eye?.getAttribute("title") || "",
+      del: del?.getAttribute("aria-label") || "",
+      delTitle: del?.getAttribute("title") || "",
+    };
+  });
+  check(iconAria.eye.includes("工作") && iconAria.eye.includes("盒子") && !!iconAria.eyeTitle, "眼睛图标按钮带盒子名 aria-label 和 title");
+  check(iconAria.del.includes("工作") && iconAria.delTitle === "删除盒子", "删除图标按钮带盒子名 aria-label 和 title");
+  // 示例数据截图（S-12：保持与默认示例一致，先拍再改动数据）
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: join(ROOT, "docs", "screenshots", "01-manager.png") });
 
-  // 新建盒子
+  // 新建盒子：字数、非法字符、保留名、遮罩不关闭
   await page.click('.side-foot [data-act="new-box"]');
   await page.waitForSelector(".modal-form");
+  check((await page.locator(".in-name").getAttribute("maxlength")) === "40" && (await page.locator(".name-count").count()) === 1, "新建盒子名称输入限制 40 字并显示字数");
+  await page.fill(".in-name", "CON");
+  await page.click('.modal-form [data-v="save"]');
+  await page.waitForTimeout(80);
+  let boxNameToast = (await page.locator("#app-toast").textContent()) || "";
+  check(boxNameToast.includes("保留设备名") && (await page.locator(".modal-form").count()) === 1, "新建盒子拒绝 Windows 保留设备名");
+  check(await page.evaluate(() => document.activeElement?.classList.contains("in-name")), "保留名被拒绝后焦点回到名称输入框");
+  await page.fill(".in-name", "我的<盒子>");
+  await page.click('.modal-form [data-v="save"]');
+  await page.waitForTimeout(80);
+  boxNameToast = (await page.locator("#app-toast").textContent()) || "";
+  check(boxNameToast.includes("非法字符") && (await page.locator(".modal-form").count()) === 1, "新建盒子拒绝非法字符");
+  await page.locator(".modal-mask").click({ position: { x: 6, y: 6 } });
+  await page.waitForTimeout(80);
+  check((await page.locator(".modal-form").count()) === 1, "新建盒子弹窗点击遮罩不关闭");
   await page.fill(".in-name", "待处理");
   await page.fill(".in-folder", "C:\\Users\\你\\Desktop\\待处理");
   await page.click('.modal-form [data-v="save"]');
@@ -158,13 +189,59 @@ try {
   await boxPage.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).boxes.find((b) => b.id === "b-demo-1").locked === false, KEY);
   check(true, "盒子可以解锁位置");
 
-  // 双击盒子里的文件：调用打开方式，不报错
+  // 极窄 220×220：右键菜单四边在卡片内且能滚到删除盒子
   await boxPage.click("#box-name");
   await boxPage.waitForFunction(() => document.getElementById("box-menu")?.classList.contains("hidden"));
+  await boxPage.setViewportSize({ width: 220, height: 220 });
+  await boxPage.click("#box-card", { button: "right", position: { x: 20, y: 10 } });
+  await boxPage.waitForSelector(".box-menu:not(.hidden)");
+  const menuGeo = await boxPage.evaluate(() => {
+    const card = document.getElementById("box-card").getBoundingClientRect();
+    const menuEl = document.getElementById("box-menu");
+    const menu = menuEl.getBoundingClientRect();
+    return {
+      card: { left: card.left, right: card.right, top: card.top, bottom: card.bottom },
+      menu: { left: menu.left, right: menu.right, top: menu.top, bottom: menu.bottom },
+      scrollable: menuEl.scrollHeight > menuEl.clientHeight,
+    };
+  });
+  check(
+    menuGeo.menu.left >= menuGeo.card.left - 0.5 &&
+      menuGeo.menu.right <= menuGeo.card.right + 0.5 &&
+      menuGeo.menu.top >= menuGeo.card.top - 0.5 &&
+      menuGeo.menu.bottom <= menuGeo.card.bottom + 0.5,
+    "220×220 盒子菜单四边都在卡片内",
+  );
+  await boxPage.locator('.box-menu [data-act="delete"]').scrollIntoViewIfNeeded();
+  const deleteGeo = await boxPage.evaluate(() => {
+    const menu = document.getElementById("box-menu").getBoundingClientRect();
+    const del = document.querySelector('.box-menu [data-act="delete"]').getBoundingClientRect();
+    return { inMenu: del.top >= menu.top - 1 && del.bottom <= menu.bottom + 1 && del.left >= menu.left - 1 && del.right <= menu.right + 1, inView: del.top < window.innerHeight && del.bottom > 0 };
+  });
+  check(menuGeo.scrollable && deleteGeo.inMenu && deleteGeo.inView, "220×220 盒子菜单可滚动到删除盒子");
+  await boxPage.setViewportSize({ width: 300, height: 340 });
+  await boxPage.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await boxPage.waitForFunction(() => document.getElementById("box-menu")?.classList.contains("hidden"));
+  check(true, "盒子菜单在窗口失焦时关闭");
+
+  // 双击 / 键盘打开盒子里的文件
+  await boxPage.click("#box-name");
+  await boxPage.waitForFunction(() => document.getElementById("box-menu")?.classList.contains("hidden"));
+  check((await boxPage.locator("#box-name").getAttribute("title")) === "工作区", "#box-name 带 title 全文");
   await boxPage.locator('.file-item[data-file="周报.docx"]').dblclick();
   await boxPage.waitForTimeout(120);
   const dblToast = (await boxPage.locator("#app-toast").textContent().catch(() => "")) || "";
   check(!dblToast.includes("不存在") && !dblToast.includes("失败"), "双击盒子里的文件调用打开方式");
+  const fileAttrs = await boxPage.evaluate(() => {
+    const el = document.querySelector(".file-item");
+    return { role: el?.getAttribute("role"), tabindex: el?.getAttribute("tabindex") };
+  });
+  check(fileAttrs.role === "button" && fileAttrs.tabindex === "0", "文件项 role=button 且可 Tab 聚焦");
+  await boxPage.locator('.file-item[data-file="周报.docx"]').focus();
+  await boxPage.keyboard.press("Enter");
+  await boxPage.waitForTimeout(120);
+  const enterToast = (await boxPage.locator("#app-toast").textContent().catch(() => "")) || "";
+  check(!enterToast.includes("不存在") && !enterToast.includes("失败"), "文件项按 Enter 打开");
 
   // 盒子截图（等提示条消失，画面干净）
   await boxPage.click("#box-card", { position: { x: 10, y: 10 } });
@@ -272,16 +349,18 @@ try {
   check(!afterUndo2.inBox && afterUndo2.allUndone, "撤销上一批：拖入的文件回到桌面");
   check(await page.locator('[data-act="undo-last"]').isDisabled(), "全部撤销后「撤销上一批」禁用");
 
-  // 5. 管理窗口截图（盒子页）
+  // 5. 回到盒子页
   await page.click('.nav-item[data-tab="boxes"]');
   await page.waitForSelector(".box-item");
-  await page.waitForTimeout(2700);
-  await page.screenshot({ path: join(ROOT, "docs", "screenshots", "01-manager.png") });
 
   // 5.1 检查失效快捷方式：列出清单，移到 _失效快捷方式 文件夹，写移动日志
   await page.click('[data-act="check-shortcuts"]');
   await page.waitForSelector(".shortcut-modal");
   check((await page.locator(".shortcut-modal .shortcut-list li").count()) === 2, "检查失效快捷方式列出 2 项");
+  check(
+    await page.evaluate(() => document.activeElement?.getAttribute("data-v") === "move" && document.activeElement?.hasAttribute("data-autofocus")),
+    "失效快捷方式弹窗优先聚焦主操作按钮",
+  );
   const brokenText = await page.locator(".shortcut-modal").textContent();
   check(brokenText.includes("旧版工具.lnk") && brokenText.includes("Program Files"), "失效快捷方式显示名称和目标");
   await page.click('.shortcut-modal [data-v="move"]');
@@ -331,6 +410,87 @@ try {
   await page.waitForFunction(() => document.querySelectorAll(".pv-table tbody tr").length === 12);
   check(true, "移除额外目录后恢复 12 个文件");
 
+  // 5.2.1 归档规则非法数字拒绝（不静默回退旧值）
+  await page.fill("#rule-older-days", "-1");
+  await page.click("#save-rules");
+  await page.waitForTimeout(100);
+  let ruleToast = (await page.locator("#app-toast").textContent()) || "";
+  check(ruleToast.includes("非负数字") && (await page.evaluate(() => document.activeElement?.id)) === "rule-older-days", "归档天数非法时提示并聚焦输入框");
+  check((await page.evaluate((k) => JSON.parse(localStorage.getItem(k)).rules.older_days, KEY)) === 30, "归档天数非法时不保存");
+  await page.fill("#rule-older-days", "0");
+  await page.click("#save-rules");
+  await page.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).rules.older_days === 0, KEY);
+  check(true, "归档天数允许填 0");
+  await page.fill("#rule-older-days", "30");
+  await page.click("#save-rules");
+  await page.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).rules.older_days === 30, KEY);
+  await page.fill('tbody[data-cat="doc"] [data-cat-min]', "5");
+  await page.fill('tbody[data-cat="doc"] [data-cat-max]', "1");
+  await page.click("#save-rules");
+  await page.waitForTimeout(100);
+  ruleToast = (await page.locator("#app-toast").textContent()) || "";
+  check(ruleToast.includes("最小大小不能大于最大大小") && (await page.evaluate(() => document.activeElement?.getAttribute("data-cat-max"))) !== null, "归档最小大小大于最大时提示并聚焦");
+  const docLimits = await page.evaluate((k) => {
+    const s = JSON.parse(localStorage.getItem(k));
+    const doc = s.rules.categories.find((c) => c.key === "doc");
+    return { min: doc?.min_size_mb, max: doc?.max_size_mb };
+  }, KEY);
+  check(docLimits.min == null && docLimits.max == null, "归档非法大小范围不保存");
+  await page.fill('tbody[data-cat="doc"] [data-cat-min]', "");
+  await page.fill('tbody[data-cat="doc"] [data-cat-max]', "");
+
+  // 5.2.2 归档预览冲突跳过项不可选，全选与计数只算可选
+  const prevConflict = await page.evaluate((k) => {
+    const s = JSON.parse(localStorage.getItem(k));
+    const docDir = "C:\\Users\\你\\Desktop\\整理\\文档";
+    const prev = { had: Object.prototype.hasOwnProperty.call(s.folders, docDir), arr: s.folders[docDir] || null, policy: s.settings.conflict_policy };
+    s.settings.conflict_policy = "skip";
+    s.folders[docDir] = [{ name: "预算表.xlsx", is_dir: false, size: 18432, modified: new Date().toISOString(), ext: "xlsx" }];
+    localStorage.setItem(k, JSON.stringify(s));
+    return prev;
+  }, KEY);
+  await page.click("#preview-btn");
+  await page.waitForFunction(() => document.querySelectorAll(".pv-table tbody tr").length === 12);
+  const conflictState = await page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll(".pv-table tbody tr"));
+    const disabled = rows.filter((r) => r.querySelector(".pv-check")?.disabled);
+    const cb = document.getElementById("pv-all");
+    return {
+      disabledCount: disabled.length,
+      disabledTitle: disabled[0]?.querySelector(".pv-check")?.getAttribute("title") || "",
+      allChecked: cb?.checked,
+      indeterminate: cb?.indeterminate,
+      btn: document.getElementById("execute-btn")?.textContent || "",
+      countText: document.querySelector(".pv-count")?.textContent || "",
+    };
+  });
+  check(conflictState.disabledCount === 1 && conflictState.disabledTitle.includes("跳过"), "冲突跳过行复选框禁用并说明");
+  check(conflictState.allChecked && !conflictState.indeterminate && conflictState.btn.includes("（11 个）"), "冲突跳过时主复选框按可选集合计算且执行计数不含跳过项");
+  check(conflictState.countText.includes("已选 11 / 11") && conflictState.countText.includes("另有 1 个将跳过"), "归档预览显示已选与将跳过数量");
+  await page.locator(".pv-check:not(:disabled)").first().uncheck();
+  await page.waitForFunction(() => document.getElementById("execute-btn")?.textContent.includes("（10 个）"));
+  const partialState = await page.evaluate(() => {
+    const cb = document.getElementById("pv-all");
+    return { checked: cb?.checked, indeterminate: cb?.indeterminate, countText: document.querySelector(".pv-count")?.textContent || "" };
+  });
+  check(!partialState.checked && partialState.indeterminate && partialState.countText.includes("已选 10 / 11"), "部分勾选时主复选框为 indeterminate");
+  await page.locator("#pv-all").check();
+  await page.waitForFunction(() => document.getElementById("execute-btn")?.textContent.includes("（11 个）"));
+  const allAgain = await page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll(".pv-table tbody tr"));
+    const disabled = rows.find((r) => r.querySelector(".pv-check")?.disabled);
+    return { disabledChecked: !!disabled?.querySelector(".pv-check")?.checked, countText: document.querySelector(".pv-count")?.textContent || "" };
+  });
+  check(!allAgain.disabledChecked && allAgain.countText.includes("已选 11 / 11"), "全选只遍历可选集合，冲突项仍不可选");
+  await page.evaluate(({ k, prev }) => {
+    const s = JSON.parse(localStorage.getItem(k));
+    const docDir = "C:\\Users\\你\\Desktop\\整理\\文档";
+    s.settings.conflict_policy = prev.policy;
+    if (prev.had) s.folders[docDir] = prev.arr;
+    else delete s.folders[docDir];
+    localStorage.setItem(k, JSON.stringify(s));
+  }, { k: KEY, prev: prevConflict });
+
   // 5.3 AI 智能增强：Esc 关闭、生成计划、复核授权、确认执行后弹窗保持打开
   await page.click('.nav-item[data-tab="boxes"]');
   await page.waitForSelector('[data-act="ai-enhance"]');
@@ -347,6 +507,16 @@ try {
   });
   check(modalStyle.width <= 520 && modalStyle.radius === "12px", "AI 弹窗宽度不超过 520px、圆角 12px");
   check(await page.evaluate(() => document.activeElement?.classList.contains("ai-box")), "AI 弹窗打开聚焦首个可聚焦元素");
+  const ariaLabelled = await page.evaluate(() => {
+    const dlg = document.querySelector(".ai-modal");
+    const id = dlg?.getAttribute("aria-labelledby") || "";
+    return { id, text: id ? document.getElementById(id)?.textContent || "" : "" };
+  });
+  check(!!ariaLabelled.id && ariaLabelled.text === "AI 智能增强", "弹窗 aria-labelledby 自动关联标题");
+  for (let i = 0; i < 16; i++) await page.keyboard.press("Tab");
+  check(await page.evaluate(() => !!document.activeElement?.closest(".ai-modal")), "Tab 焦点不逃出弹窗");
+  await page.keyboard.press("Shift+Tab");
+  check(await page.evaluate(() => !!document.activeElement?.closest(".ai-modal")), "Shift+Tab 焦点不逃出弹窗");
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.querySelectorAll(".ai-modal").length === 0);
   check(true, "AI 弹窗按 Escape 关闭");
@@ -363,6 +533,29 @@ try {
   check(await page.locator(".ai-review.pass").count() === 1, "复核状态只用文字色区分");
   const choice1 = await page.locator(".ai-choice").textContent();
   check(choice1.includes("策略：新建文件夹并把文件移进去") && choice1.includes("3 轮"), "AI 智能增强显示策略和含选择轮的轮数");
+  // 改指令后旧计划立即作废、确认按钮禁用
+  await page.fill(".ai-input", "把文件整理到 文档 文件夹");
+  await page.waitForTimeout(60);
+  check(
+    (await page.locator(".ai-result").evaluate((el) => el.classList.contains("hidden"))) && (await page.locator(".ai-confirm").isDisabled()),
+    "AI 修改指令后旧计划作废且确认按钮禁用",
+  );
+  // 重新生成后绕过 input 事件改值再点确认：执行前快照校验应拒绝
+  await page.fill(".ai-input", "新建文件夹 工作");
+  await page.click(".ai-generate");
+  await page.waitForFunction(() => (document.querySelector(".ai-plan")?.textContent || "").includes("mkdir"));
+  await page.evaluate(() => {
+    document.querySelector(".ai-input").value = "把文件整理到 文档 文件夹";
+  });
+  await page.click(".ai-confirm");
+  await page.waitForFunction(() => (document.querySelector(".ai-err")?.textContent || "").includes("指令已修改"));
+  check(
+    (await page.locator(".ai-confirm").isDisabled()) && (await page.locator(".ai-result").evaluate((el) => el.classList.contains("hidden"))),
+    "AI 执行前校验快照不一致并拒绝执行",
+  );
+  await page.fill(".ai-input", "新建文件夹 工作");
+  await page.click(".ai-generate");
+  await page.waitForFunction(() => (document.querySelector(".ai-plan")?.textContent || "").includes("mkdir"));
   await page.click(".ai-confirm");
   await page.waitForFunction((k) => {
     const s = JSON.parse(localStorage.getItem(k));
@@ -370,6 +563,10 @@ try {
   }, KEY);
   await page.waitForSelector(".ai-history-item.highlight");
   check((await page.locator(".ai-modal").count()) === 1, "确认执行后弹窗保持打开");
+  check(
+    (await page.locator(".ai-result").evaluate((el) => el.classList.contains("hidden"))) && (await page.locator(".ai-confirm").isDisabled()),
+    "AI 执行成功后清空并隐藏旧计划",
+  );
   const firstHistory = await page.locator(".ai-history-item").first().textContent();
   check(firstHistory.includes("已新建文件夹") && firstHistory.includes("可撤回"), "执行后最新操作记录可见并高亮");
   await page.keyboard.press("Escape");
@@ -441,6 +638,13 @@ try {
   await settings.goto(`${BASE}/?view=settings`);
   await settings.waitForSelector(".panel");
   check((await settings.locator("#hk-toggle").inputValue()) === "Ctrl+Alt+D", "默认热键 Ctrl+Alt+D");
+  await settings.fill("#hk-toggle", "");
+  await settings.click("#save-hotkeys");
+  await settings.waitForTimeout(100);
+  const hotkeyToast = (await settings.locator("#app-toast").textContent()) || "";
+  check(hotkeyToast.includes("热键不能为空"), "空热键提示与 Rust 一致");
+  check((await settings.evaluate((k) => JSON.parse(localStorage.getItem(k)).settings.hotkey_toggle_all, KEY)) === "Ctrl+Alt+D", "空热键不覆盖默认热键");
+  await settings.fill("#hk-toggle", "Ctrl+Alt+D");
 
   // 重名处理与自动归档设置
   check((await settings.locator("#conflict-seg .seg-btn.on").textContent()) === "保留两者", "默认重名处理是保留两者");
@@ -468,15 +672,58 @@ try {
   const aiPanelText = await settings.locator("#content").textContent();
   check(aiPanelText.includes("启用") && aiPanelText.includes("不读图片") && aiPanelText.includes("备份和导出时不带密钥"), "AI 设置页保留必要说明");
   check((await settings.locator("#ai-mode-seg .seg-btn.on").textContent()) === "标准", "AI 智能增强默认标准模式");
+  // 未保存的接口草稿不应因模式点击保存重绘而丢失
+  await settings.fill("#ai-base", "https://api.example.com/v1");
+  await settings.fill("#ai-model", "draft-model");
+  await settings.fill("#ai-key", "draft-key");
   await settings.click('[data-ai-mode="precise"]');
-  await settings.click("#save-ai");
   await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.ai.mode === "precise", KEY);
-  check(true, "AI 智能增强切换到精准模式并保存");
+  await settings.waitForTimeout(80);
+  const modeToast = (await settings.locator("#app-toast").textContent()) || "";
+  check(modeToast.includes("模式已保存") && (await settings.locator("#ai-mode-seg .seg-btn.on").textContent()) === "精准", "AI 模式点击立即保存并提示");
+  check(
+    (await settings.locator("#ai-base").inputValue()) === "https://api.example.com/v1" &&
+      (await settings.locator("#ai-model").inputValue()) === "draft-model" &&
+      (await settings.locator("#ai-key").inputValue()) === "draft-key",
+    "AI 模式保存重绘后保留未保存的接口草稿",
+  );
+  await settings.click('.nav-item[data-tab="general"]');
+  await settings.waitForSelector("#hk-toggle");
+  await settings.click('.nav-item[data-tab="ai"]');
+  await settings.waitForSelector("#ai-mode-seg");
+  check(
+    (await settings.locator("#ai-mode-seg .seg-btn.on").textContent()) === "精准" &&
+      (await settings.locator("#ai-base").inputValue()) === "https://api.example.com/v1" &&
+      (await settings.evaluate((k) => JSON.parse(localStorage.getItem(k)).settings.ai.mode, KEY)) === "precise",
+    "AI 模式即时保存后切换页签仍保持",
+  );
+  await settings.fill("#ai-base", "");
+  await settings.fill("#ai-model", "");
+  await settings.fill("#ai-key", "");
+  await settings.click("#save-ai");
   await settings.waitForTimeout(120);
   await settings.click('[data-ai-mode="standard"]');
-  await settings.click("#save-ai");
   await settings.waitForFunction((k) => JSON.parse(localStorage.getItem(k)).settings.ai.mode === "standard", KEY);
-  check(true, "AI 智能增强切回标准模式并保存");
+  check(true, "AI 智能增强切回标准模式并即时保存");
+  await settings.waitForTimeout(120);
+  // mock 自定义接口校验与 Rust 文案一致
+  await settings.fill("#ai-base", "https://api.example.com/v1");
+  await settings.fill("#ai-model", "");
+  await settings.fill("#ai-key", "");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(100);
+  let aiErrToast = (await settings.locator("#app-toast").textContent()) || "";
+  check(aiErrToast.includes("自定义接口地址时必须填写自己的 API 密钥"), "自定义接口缺密钥被拒绝（mock 对齐 Rust）");
+  check((await settings.evaluate((k) => JSON.parse(localStorage.getItem(k)).settings.ai.base_url, KEY)) === "", "缺密钥时未写入接口地址");
+  await settings.fill("#ai-key", "some-key");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(100);
+  aiErrToast = (await settings.locator("#app-toast").textContent()) || "";
+  check(aiErrToast.includes("自定义接口地址时请填写模型名"), "自定义接口缺模型被拒绝（mock 对齐 Rust）");
+  check((await settings.evaluate((k) => JSON.parse(localStorage.getItem(k)).settings.ai.base_url, KEY)) === "", "缺模型时未写入接口地址");
+  await settings.fill("#ai-base", "");
+  await settings.fill("#ai-key", "");
+  await settings.click("#save-ai");
   await settings.waitForTimeout(120);
   await settings.fill("#ai-base", "http://example.com/v1");
   await settings.click("#save-ai");

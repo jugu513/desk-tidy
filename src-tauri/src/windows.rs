@@ -39,15 +39,15 @@ pub fn clamp_rect(app: &AppHandle, state: Option<&WindowState>, default_w: u32, 
 
     let Some(st) = state else {
         let (px, py, pw, ph) = primary_wa;
-        let w = default_w.clamp(170, pw.max(170));
-        let h = default_h.clamp(130, ph.max(130));
+        let w = default_w.clamp(220, pw.max(220));
+        let h = default_h.clamp(220, ph.max(220));
         let x = px + pw.saturating_sub(w + 40) as i32;
         let y = py + 40;
         return (x, y, w, h);
     };
 
-    let mut w = st.w.clamp(170, 4000);
-    let mut h = st.h.clamp(130, 4000);
+    let mut w = st.w.clamp(220, 4000);
+    let mut h = st.h.clamp(220, 4000);
 
     let chosen = monitors
         .iter()
@@ -66,8 +66,8 @@ pub fn clamp_rect(app: &AppHandle, state: Option<&WindowState>, default_w: u32, 
 
     let Some(mon) = chosen else {
         let (px, py, pw, ph) = primary_wa;
-        w = w.min(pw.max(170));
-        h = h.min(ph.max(130));
+        w = w.min(pw.max(220));
+        h = h.min(ph.max(220));
         let x = st.x.clamp(px, px + pw.saturating_sub(w) as i32);
         let y = st.y.clamp(py, py + ph.saturating_sub(h) as i32);
         return (x, y, w, h);
@@ -84,8 +84,8 @@ pub fn clamp_rect(app: &AppHandle, state: Option<&WindowState>, default_w: u32, 
     }
 
     let (mx, my, mw, mh) = work_of(mon);
-    w = w.clamp(170, mw.max(170));
-    h = h.clamp(130, mh.max(130));
+    w = w.clamp(220, mw.max(220));
+    h = h.clamp(220, mh.max(220));
     let x = st.x.clamp(mx, mx + mw.saturating_sub(w) as i32);
     let y = st.y.clamp(my, my + mh.saturating_sub(h) as i32);
     (x, y, w, h)
@@ -115,7 +115,7 @@ pub fn create_box_window(app: &AppHandle, meta: &BoxMeta) -> Result<(), String> 
         .title("桌面整理")
         .inner_size(w as f64 / scale, h as f64 / scale)
         .position(x as f64 / scale, y as f64 / scale)
-        .min_inner_size(170.0, 130.0)
+        .min_inner_size(220.0, 220.0)
         .decorations(false)
         .transparent(true)
         .shadow(false)

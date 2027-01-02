@@ -2,7 +2,7 @@ import { api, onEvent } from "./api";
 import { isTauri } from "./env";
 import { applyAppTheme, applyBoxTheme, BOX_COLORS } from "./theme";
 import type { BoxDto, BoxInput, Settings } from "./types";
-import { $, basename, debounce, escapeHtml, formatBytes, formatRelative, iconSvg, modalConfirm, modalPrompt, toast } from "./ui";
+import { $, basename, debounce, escapeHtml, formatBytes, formatRelative, iconSvg, modalConfirm, modalPrompt, toast, validateBoxName } from "./ui";
 import {
   currentRect,
   onCloseRequested,
@@ -39,9 +39,9 @@ export async function mountBox(root: HTMLElement, id: string, label: string): Pr
           <span class="box-grip">${iconSvg("box", 14)}</span>
           <span class="box-name" id="box-name"></span>
           <span class="box-count" id="box-count"></span>
-          <button class="bar-btn" data-act="refresh" title="刷新">${iconSvg("refresh", 13)}</button>
-          <button class="bar-btn" data-act="folder" title="打开文件夹">${iconSvg("folder", 13)}</button>
-          <button class="bar-btn" data-act="menu" title="菜单">${iconSvg("more", 13)}</button>
+          <button class="bar-btn" data-act="refresh" title="刷新" aria-label="刷新">${iconSvg("refresh", 13)}</button>
+          <button class="bar-btn" data-act="folder" title="打开文件夹" aria-label="打开文件夹">${iconSvg("folder", 13)}</button>
+          <button class="bar-btn" data-act="menu" title="菜单" aria-label="菜单">${iconSvg("more", 13)}</button>
         </header>
         <div class="box-files" id="box-files"></div>
         <footer class="box-foot"><span class="box-folder" id="box-folder"></span></footer>
@@ -94,7 +94,7 @@ export async function mountBox(root: HTMLElement, id: string, label: string): Pr
     const grid = settings?.box_view === "grid";
     const items = box.files
       .map(
-        (f) => `<div class="file-item ${f.is_dir ? "is-dir" : ""}" data-file="${escapeHtml(f.name)}" data-dir="${f.is_dir ? "1" : "0"}" title="${escapeHtml(f.name)} · ${f.is_dir ? "文件夹" : formatBytes(f.size)} · 双击打开">
+        (f) => `<div class="file-item ${f.is_dir ? "is-dir" : ""}" role="button" tabindex="0" data-file="${escapeHtml(f.name)}" data-dir="${f.is_dir ? "1" : "0"}" title="${escapeHtml(f.name)} · ${f.is_dir ? "文件夹" : formatBytes(f.size)} · 双击打开">
           <span class="file-ic">${iconSvg(f.is_dir ? "folder" : "file", grid ? 20 : 14)}</span>
           <span class="file-name">${escapeHtml(f.name)}</span>
           ${grid ? "" : `<span class="file-meta">${formatRelative(f.modified)}</span>`}
@@ -115,7 +115,9 @@ export async function mountBox(root: HTMLElement, id: string, label: string): Pr
       menu.classList.add("hidden");
       return;
     }
-    $("#box-name", root).textContent = box.name;
+    const nameEl = $("#box-name", root);
+    nameEl.textContent = box.name;
+    nameEl.title = box.name;
     $("#box-count", root).textContent = box.exists ? `${box.count} 项` : "";
     const folderEl = $("#box-folder", root);
     folderEl.textContent = box.folder;
@@ -159,8 +161,9 @@ export async function mountBox(root: HTMLElement, id: string, label: string): Pr
     if (!box) return;
     const v = await modalPrompt({ title: "重命名盒子", value: box.name, placeholder: "盒子名称", confirmText: "保存" });
     if (v == null) return;
-    if (!v.trim()) {
-      toast("名称不能为空");
+    const nameErr = validateBoxName(v);
+    if (nameErr) {
+      toast(nameErr);
       return;
     }
     menuOpen = false;
@@ -227,11 +230,9 @@ export async function mountBox(root: HTMLElement, id: string, label: string): Pr
     void startDragging();
   });
 
-  // 双击打开文件；双击文件夹打开盒子文件夹
-  root.addEventListener("dblclick", (e) => {
-    const t = e.target as HTMLElement;
-    const item = t.closest(".file-item") as HTMLElement | null;
-    if (!item || !box) return;
+  // 双击或按 Enter/Space 打开文件；文件夹打开盒子文件夹
+  const openFileItem = (item: HTMLElement): void => {
+    if (!box) return;
     const name = item.dataset.file || "";
     if (!name) return;
     if (item.dataset.dir === "1") {
@@ -239,6 +240,17 @@ export async function mountBox(root: HTMLElement, id: string, label: string): Pr
     } else {
       void api.openBoxFile(box.id, name).catch((err) => toast(String(err)));
     }
+  };
+  root.addEventListener("dblclick", (e) => {
+    const item = (e.target as HTMLElement).closest(".file-item") as HTMLElement | null;
+    if (item) openFileItem(item);
+  });
+  root.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const item = (e.target as HTMLElement).closest(".file-item") as HTMLElement | null;
+    if (!item) return;
+    e.preventDefault();
+    openFileItem(item);
   });
 
   // 缩放
@@ -254,6 +266,17 @@ export async function mountBox(root: HTMLElement, id: string, label: string): Pr
     e.preventDefault();
     menuOpen = true;
     render();
+  });
+
+  // 菜单打开时窗口失焦 / 隐藏就关闭，避免残留
+  const closeMenu = () => {
+    if (!menuOpen) return;
+    menuOpen = false;
+    render();
+  };
+  window.addEventListener("blur", closeMenu);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) closeMenu();
   });
 
   // 点击

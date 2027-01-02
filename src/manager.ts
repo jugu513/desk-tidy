@@ -3,7 +3,7 @@ import { APP_NAME, APP_VERSION } from "./config";
 import { isTauri } from "./env";
 import { applyAppTheme, BOX_COLORS } from "./theme";
 import type { AiHistoryEntry, AiPlan, ArchiveItem, ArchivePreview, ArchiveRules, BoxDto, BrokenShortcut, MoveBatch, Settings, UndoResult } from "./types";
-import { $, basename, escapeHtml, formatDateTime, formatRelative, iconSvg, modalAlert, modalConfirm, openModal, toast } from "./ui";
+import { $, BOX_NAME_MAX, basename, escapeHtml, formatDateTime, formatRelative, iconSvg, modalAlert, modalConfirm, openModal, toast, validateBoxName } from "./ui";
 import { windowReady } from "./win";
 
 type Tab = "boxes" | "archive" | "logs";
@@ -75,7 +75,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
               <span class="box-swatch" style="background:${c.light.paper};color:${c.light.ink};border-color:${c.light.accent}">${iconSvg("box", 18)}</span>
               <div class="box-main" data-act="show">
                 <div class="box-head">
-                  <strong>${escapeHtml(b.name)}</strong>
+                  <strong title="${escapeHtml(b.name)}">${escapeHtml(b.name)}</strong>
                   ${b.visible ? "" : `<span class="pill muted">已隐藏</span>`}
                   ${b.pinned ? `<span class="pill">置顶</span>` : ""}
                   ${b.locked ? `<span class="pill">已锁定</span>` : ""}
@@ -87,8 +87,8 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
               <div class="box-actions">
                 <button class="btn btn-sm" data-act="open-folder">打开文件夹</button>
                 <button class="btn btn-sm" data-act="edit">编辑</button>
-                <button class="icon-btn" data-act="toggle-visible" title="${b.visible ? "隐藏" : "显示"}">${iconSvg(b.visible ? "eye" : "eyeOff", 14)}</button>
-                <button class="icon-btn danger" data-act="delete-box" title="删除盒子">${iconSvg("trash", 14)}</button>
+                <button class="icon-btn" data-act="toggle-visible" title="${b.visible ? "隐藏" : "显示"}" aria-label="${escapeHtml(b.name)}：${b.visible ? "隐藏盒子" : "显示盒子"}">${iconSvg(b.visible ? "eye" : "eyeOff", 14)}</button>
+                <button class="icon-btn danger" data-act="delete-box" title="删除盒子" aria-label="删除盒子 ${escapeHtml(b.name)}">${iconSvg("trash", 14)}</button>
               </div>
             </article>`;
           })
@@ -119,7 +119,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     wrap.innerHTML = `
       <div class="modal-box modal-form" role="dialog" aria-modal="true">
         <h3>${existing ? "编辑盒子" : "新建盒子"}</h3>
-        <label>名称<input type="text" class="in-name" value="${escapeHtml(name)}" placeholder="例如：工作、素材、待处理" /></label>
+        <label>名称<span class="name-row"><input type="text" class="in-name" maxlength="${BOX_NAME_MAX}" value="${escapeHtml(name)}" placeholder="例如：工作、素材、待处理" /><span class="name-count">${Array.from(name).length}/${BOX_NAME_MAX}</span></span></label>
         <label>文件夹
           <div class="row-input"><input type="text" class="in-folder" value="${escapeHtml(folder)}" placeholder="留空 = 桌面\\名称" /><button type="button" class="btn btn-sm" data-v="pick">选择…</button></div>
         </label>
@@ -144,10 +144,14 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         const label = wrap.querySelector(".op-val");
         if (label) label.textContent = `${Math.round(Number((t as HTMLInputElement).value) * 100)}%`;
       }
+      if (t.classList.contains("in-name")) {
+        const count = wrap.querySelector(".name-count");
+        if (count) count.textContent = `${Array.from((t as HTMLInputElement).value).length}/${BOX_NAME_MAX}`;
+      }
     });
     wrap.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
-      if (t === wrap || t.dataset.v === "cancel") return close();
+      if (t.dataset.v === "cancel") return close();
       const sw = t.closest("[data-box-color]") as HTMLElement | null;
       if (sw) {
         picked = sw.dataset.boxColor || "yellow";
@@ -162,9 +166,13 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         return;
       }
       if (t.dataset.v === "save") {
-        const nameVal = (wrap.querySelector(".in-name") as HTMLInputElement).value.trim();
-        if (!nameVal) {
-          toast("名称不能为空");
+        const nameInput = wrap.querySelector(".in-name") as HTMLInputElement;
+        const nameVal = nameInput.value.trim();
+        const nameErr = validateBoxName(nameVal);
+        if (nameErr) {
+          toast(nameErr);
+          nameInput.focus();
+          nameInput.select();
           return;
         }
         const folderVal = (wrap.querySelector(".in-folder") as HTMLInputElement).value.trim();
@@ -223,7 +231,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       <div class="modal-box modal-form ai-modal" role="dialog" aria-modal="true">
         <h3>AI 智能增强</h3>
         <p class="ai-tip">选一个盒子，输入整理要求。确认计划后执行，只整理该盒子内文件，不删除，可撤回。</p>
-        <label>选择盒子<select class="ai-box" ${boxes.length ? "" : "disabled"}>${boxOptions || `<option value="">（还没有分区盒子）</option>`}</select></label>
+        <label>选择盒子<select class="ai-box" ${enabled && boxes.length ? "" : "disabled"}>${boxOptions || `<option value="">（还没有分区盒子）</option>`}</select></label>
         <label>整理指令<input type="text" class="ai-input" maxlength="500" placeholder="例如：把文件整理到 文档 文件夹" ${enabled ? "" : "disabled"} /></label>
         <div class="ai-examples">示例：
           <button type="button" class="ai-example" data-example="新建文件夹 工作">新建文件夹 工作</button>
@@ -258,6 +266,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     const genBtn = wrap.querySelector(".ai-generate") as HTMLButtonElement;
     const confirmBtn = wrap.querySelector(".ai-confirm") as HTMLButtonElement;
     let current: AiPlan | null = null;
+    let snapshot = "";
     let history: AiHistoryEntry[] = [];
     let closed = false;
     const close = openModal(wrap, () => {
@@ -270,6 +279,17 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     const clearErr = () => {
       errEl.textContent = "";
       errEl.classList.add("hidden");
+    };
+    const clearPlan = () => {
+      current = null;
+      snapshot = "";
+      resultEl.classList.add("hidden");
+      choiceEl.textContent = "";
+      planEl.textContent = "";
+      reviewEl.textContent = "";
+      reviewEl.classList.remove("pass", "warn");
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "确认执行";
     };
     function renderHistory(): void {
       const list = history.slice(0, 10);
@@ -327,6 +347,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         return;
       }
       clearErr();
+      clearPlan();
       genBtn.disabled = true;
       genBtn.textContent = "生成中…";
       void api
@@ -334,6 +355,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         .then((plan) => {
           if (closed) return;
           current = plan;
+          snapshot = instruction;
           resultEl.classList.remove("hidden");
           choiceEl.textContent = `策略：${aiChoiceLabel(plan.choice)} · ${plan.rounds} 轮`;
           planEl.textContent = plan.plan || "（没有可执行的操作）";
@@ -356,6 +378,11 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       const boxId = boxSel?.value || "";
       if (!boxId) return;
       const instruction = input.value.trim();
+      if (instruction !== snapshot) {
+        showErr("指令已修改，请重新生成计划");
+        clearPlan();
+        return;
+      }
       clearErr();
       confirmBtn.disabled = true;
       confirmBtn.textContent = "执行中…";
@@ -370,9 +397,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           await refreshHistory();
           if (closed) return;
           highlightHistory(res.history_id);
-          confirmBtn.disabled = true;
-          confirmBtn.textContent = "确认执行";
-          current = null;
+          clearPlan();
           toast(res.messages.length ? res.messages.join("；") : "已执行");
         })
         .catch((err) => {
@@ -425,10 +450,12 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       if (v === "confirm") submitApply();
     });
     boxSel?.addEventListener("change", () => {
-      current = null;
-      resultEl.classList.add("hidden");
-      reviewEl.classList.remove("pass", "warn");
-      confirmBtn.disabled = true;
+      clearPlan();
+      clearErr();
+    });
+    input?.addEventListener("input", () => {
+      if (!current) return;
+      clearPlan();
       clearErr();
     });
     input?.addEventListener("keydown", (e) => {
@@ -470,7 +497,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
             <td><input type="checkbox" data-cat-enabled ${c.enabled ? "checked" : ""} /></td>
             <td><input type="text" data-cat-name value="${escapeHtml(c.name)}" /></td>
             <td><input type="text" data-cat-folder value="${escapeHtml(c.folder)}" /></td>
-            <td><input type="text" data-cat-exts value="${escapeHtml(c.exts.join(", "))}" ${c.key === "other" ? 'placeholder="兜底：没匹配到的文件都归到这里"' : ""} /></td>
+            <td><input type="text" data-cat-exts value="${escapeHtml(c.exts.join(", "))}" title="${escapeHtml(c.exts.join(", "))}" ${c.key === "other" ? 'placeholder="兜底：没匹配到的文件都归到这里"' : ""} /></td>
           </tr>
           <tr class="rule-cond">
             <td></td>
@@ -501,7 +528,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         <label class="switch-row"><div><b>按扩展名归类</b><span>按下面的分类移动到对应文件夹</span></div><input type="checkbox" id="rule-by-ext" ${r.by_ext ? "checked" : ""} /></label>
         <label class="switch-row"><div><b>按修改时间归档</b><span>超过指定天数没修改的文件，优先移到归档文件夹</span></div><input type="checkbox" id="rule-by-time" ${r.by_time ? "checked" : ""} /></label>
         <div class="form-grid">
-          <label>超过多少天没修改<input type="number" id="rule-older-days" min="1" max="3650" value="${r.older_days}" /></label>
+          <label>超过多少天没修改<input type="number" id="rule-older-days" min="0" max="3650" value="${r.older_days}" /></label>
           <label>归档文件夹名<input type="text" id="rule-older-folder" value="${escapeHtml(r.older_folder)}" /></label>
           <label>归档到哪里<input type="text" id="rule-target-root" value="${escapeHtml(r.target_root)}" placeholder="留空 = 桌面\\整理" /></label>
         </div>
@@ -528,6 +555,9 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     if (!preview) return `<div class="muted-line">点「预览」列出将要移动的文件。执行前不会动任何文件。</div>`;
     const p = preview;
     const total = p.items.length;
+    const selectable = p.items.filter((it) => !it.conflict_skip);
+    const selectedCount = selectable.filter((it) => selected.has(it.src)).length;
+    const skipCount = total - selectable.length;
     const rows = p.items
       .map((it) => {
         const rel = it.dst.startsWith(p.target_root) ? it.dst.slice(p.target_root.length).replace(/^[\\/]+/, "") : it.dst;
@@ -538,8 +568,11 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
             : it.renamed
               ? ` <span class="pill muted">重名已编号</span>`
               : "";
+        const checkbox = it.conflict_skip
+          ? `<input type="checkbox" class="pv-check" disabled title="目标位置已有同名文件，按当前策略跳过" />`
+          : `<input type="checkbox" class="pv-check" ${selected.has(it.src) ? "checked" : ""} />`;
         return `<tr data-src="${escapeHtml(it.src)}">
-          <td><input type="checkbox" class="pv-check" ${selected.has(it.src) ? "checked" : ""} /></td>
+          <td>${checkbox}</td>
           <td><span class="pv-name">${escapeHtml(it.name)}</span>${it.from_public ? ` <span class="pill muted">公共桌面</span>` : ""}${it.source_dir ? `<span class="pv-src" title="${escapeHtml(it.source_dir)}">${escapeHtml(it.source_dir)}</span>` : ""}</td>
           <td>${escapeHtml(it.category)}</td>
           <td class="pv-dst" title="${escapeHtml(it.dst)}">${escapeHtml(rel)}${mark}</td>
@@ -553,9 +586,10 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           .map((s) => `<li><b>${escapeHtml(s.name)}</b> · ${escapeHtml(s.reason)}</li>`)
           .join("")}${p.skipped.length > 60 ? `<li>还有 ${p.skipped.length - 60} 项…</li>` : ""}</ul></details>`
       : "";
+    const allSelected = selectable.length > 0 && selectedCount === selectable.length;
     const table = total
       ? `<div class="pv-table-wrap"><table class="pv-table">
-          <thead><tr><th><input type="checkbox" id="pv-all" ${selected.size === total && total > 0 ? "checked" : ""} /></th><th>文件 / 来源</th><th>分类</th><th>移动到</th><th>修改时间</th></tr></thead>
+          <thead><tr><th><input type="checkbox" id="pv-all" ${allSelected ? "checked" : ""} /></th><th>文件 / 来源</th><th>分类</th><th>移动到</th><th>修改时间</th></tr></thead>
           <tbody>${rows}</tbody>
         </table></div>`
       : `<div class="muted-line">桌面和公共桌面没有符合规则的文件。</div>`;
@@ -570,20 +604,43 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       ${table}
       ${skipped}
       <div class="row-actions">
-        <button class="btn btn-primary" id="execute-btn" ${selected.size === 0 ? "disabled" : ""}>执行归档（${selected.size} 个）</button>
+        <button class="btn btn-primary" id="execute-btn" ${selectedCount === 0 ? "disabled" : ""}>执行归档（${selectedCount} 个）</button>
+        <span class="muted-line pv-count">已选 ${selectedCount} / ${selectable.length}${skipCount ? `（另有 ${skipCount} 个将跳过）` : ""}</span>
         <span class="muted-line">移动后可在「移动日志」里整批撤销。</span>
       </div>`;
+  }
+
+  function syncPvAll(): void {
+    const cb = document.getElementById("pv-all") as HTMLInputElement | null;
+    if (!cb || !preview) return;
+    const selectable = preview.items.filter((it) => !it.conflict_skip);
+    const n = selectable.filter((it) => selected.has(it.src)).length;
+    cb.checked = selectable.length > 0 && n === selectable.length;
+    cb.indeterminate = n > 0 && n < selectable.length;
   }
 
   function renderArchive(): void {
     if (!rules) return;
     extraDirs = [...(rules.extra_dirs || [])];
     content.innerHTML = rulesFormHtml(rules);
+    syncPvAll();
   }
 
   function renderPreviewArea(): void {
     const area = document.getElementById("preview-area");
     if (area) area.innerHTML = previewHtml();
+    syncPvAll();
+  }
+
+  class RuleInputError extends Error {}
+
+  function rejectRuleInput(el: HTMLElement | null, message: string): never {
+    toast(message);
+    if (el) {
+      el.focus();
+      (el as HTMLInputElement).select?.();
+    }
+    throw new RuleInputError(message);
   }
 
   function collectRules(): ArchiveRules | null {
@@ -591,14 +648,32 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     const val = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value ?? "";
     const chk = (id: string) => Boolean((document.getElementById(id) as HTMLInputElement | null)?.checked);
     const bodies = Array.from(document.querySelectorAll<HTMLElement>("#rule-table tbody[data-cat]"));
-    const numOrNull = (raw: string): number | null => {
-      const t = raw.trim();
+    const numOrNull = (el: HTMLInputElement | null, label: string): number | null => {
+      if (!el) return null;
+      const t = el.value.trim();
       if (!t) return null;
       const n = Number(t);
-      return Number.isFinite(n) && n >= 0 ? n : null;
+      if (!Number.isFinite(n) || n < 0) rejectRuleInput(el, `${label}请填非负数字`);
+      return n;
     };
+    const olderEl = document.getElementById("rule-older-days") as HTMLInputElement | null;
+    let olderDays = rules.older_days;
+    const olderRaw = olderEl?.value.trim() ?? "";
+    if (olderRaw !== "") {
+      const n = Number(olderRaw);
+      if (!Number.isFinite(n) || n < 0) rejectRuleInput(olderEl, "超过多少天没修改请填非负数字");
+      olderDays = n;
+    }
     const categories = bodies.map((tb) => {
       const q = (sel: string) => tb.querySelector(sel) as HTMLInputElement | null;
+      const catLabel = (q("[data-cat-name]")?.value ?? "").trim() || tb.dataset.cat || "分类";
+      const minEl = q("[data-cat-min]");
+      const maxEl = q("[data-cat-max]");
+      const min = numOrNull(minEl, `分类「${catLabel}」最小大小`);
+      const max = numOrNull(maxEl, `分类「${catLabel}」最大大小`);
+      if (min != null && max != null && min > max) {
+        rejectRuleInput(maxEl, `分类「${catLabel}」最小大小不能大于最大大小`);
+      }
       return {
         key: tb.dataset.cat || "",
         name: (q("[data-cat-name]")?.value ?? "").trim(),
@@ -613,16 +688,16 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           .map((s) => s.trim())
           .filter(Boolean),
         regex: (q("[data-cat-regex]")?.value ?? "").trim(),
-        min_size_mb: numOrNull(q("[data-cat-min]")?.value ?? ""),
-        max_size_mb: numOrNull(q("[data-cat-max]")?.value ?? ""),
-        older_than_days: numOrNull(q("[data-cat-older]")?.value ?? ""),
+        min_size_mb: min,
+        max_size_mb: max,
+        older_than_days: numOrNull(q("[data-cat-older]"), `分类「${catLabel}」修改超过天数`),
       };
     });
     return {
       version: 1,
       by_ext: chk("rule-by-ext"),
       by_time: chk("rule-by-time"),
-      older_days: Number(val("rule-older-days")) || rules.older_days,
+      older_days: olderDays,
       older_folder: val("rule-older-folder"),
       target_root: val("rule-target-root"),
       include_public: chk("rule-public"),
@@ -632,7 +707,12 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
   }
 
   async function saveRulesFromForm(showToast = false): Promise<ArchiveRules | null> {
-    const r = collectRules();
+    let r: ArchiveRules | null = null;
+    try {
+      r = collectRules();
+    } catch {
+      return null;
+    }
     if (!r) return null;
     try {
       rules = await api.saveRules(r);
@@ -660,7 +740,8 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
   async function doExecute(): Promise<void> {
     if (!preview || !selected.size) return;
     const p = preview;
-    const items: ArchiveItem[] = p.items.filter((it) => selected.has(it.src));
+    const items: ArchiveItem[] = p.items.filter((it) => !it.conflict_skip && selected.has(it.src));
+    if (!items.length) return;
     const overwrites = items.filter((it) => it.overwrite).length;
     const ok = await modalConfirm({
       title: "执行归档",
@@ -821,7 +902,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           .join("")}</ul>
         <div class="modal-actions">
           <button class="btn" data-v="cancel">关闭</button>
-          <button class="btn btn-primary" data-v="move">移到 _失效快捷方式 文件夹</button>
+          <button class="btn btn-primary" data-v="move" data-autofocus>移到 _失效快捷方式 文件夹</button>
         </div>
       </div>`;
     const close = openModal(wrap);
@@ -983,6 +1064,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
   root.addEventListener("change", (e) => {
     const t = e.target as HTMLElement;
     if (t.classList.contains("pv-check")) {
+      if ((t as HTMLInputElement).disabled) return;
       const tr = t.closest("tr[data-src]") as HTMLElement | null;
       const src = tr?.dataset.src || "";
       if ((t as HTMLInputElement).checked) selected.add(src);
@@ -991,7 +1073,8 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       return;
     }
     if (t.id === "pv-all") {
-      if ((t as HTMLInputElement).checked) preview?.items.forEach((it) => selected.add(it.src));
+      const selectable = preview ? preview.items.filter((it) => !it.conflict_skip) : [];
+      if ((t as HTMLInputElement).checked) selectable.forEach((it) => selected.add(it.src));
       else selected.clear();
       renderPreviewArea();
       return;

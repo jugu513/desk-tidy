@@ -121,7 +121,7 @@ pub fn rule_matches(c: &CategoryRule, name: &str, size: u64, age_days: i64) -> b
 
 /// 按规则决定一个文件去哪：返回 (分类显示名, 目标文件夹名)。不匹配返回 None。
 pub fn classify(rules: &ArchiveRules, name: &str, size: u64, age_days: i64) -> Option<(String, String)> {
-    if rules.by_time && age_days >= rules.older_days.max(1) as i64 {
+    if rules.by_time && age_days >= rules.older_days as i64 {
         let folder = sanitize_folder_name(&rules.older_folder, "归档");
         return Some(("归档".to_string(), folder));
     }
@@ -285,7 +285,7 @@ pub fn plan_archive(
 /// 校验并整理用户保存的规则
 pub fn normalize_rules(mut rules: ArchiveRules) -> ArchiveRules {
     rules.version = 1;
-    rules.older_days = rules.older_days.clamp(1, 3650);
+    rules.older_days = rules.older_days.min(3650);
     rules.older_folder = sanitize_folder_name(&rules.older_folder, "归档");
     rules.target_root = rules.target_root.trim().to_string();
     let mut extra: Vec<String> = Vec::new();
@@ -766,7 +766,7 @@ mod tests {
             ..Default::default()
         };
         let n = normalize_rules(rules);
-        assert_eq!(n.older_days, 1);
+        assert_eq!(n.older_days, 0);
         assert_eq!(n.older_folder, "归档");
         assert_eq!(n.target_root, "归档");
         assert_eq!(n.extra_dirs, vec!["C:\\Users\\你\\Downloads".to_string()]);
