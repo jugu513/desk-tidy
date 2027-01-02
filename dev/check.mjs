@@ -196,7 +196,7 @@ check(
     !managerTs.includes("AI 判定"),
   "AI 弹窗显示「策略：xxx · N 轮」与「检查通过 / 需确认」",
 );
-check(managerTs.includes("选中盒子，确认后执行；只整理该盒子，不删除，可撤回。"), "AI 弹窗说明简短平实");
+check(managerTs.includes("确认后执行，只整理选中的盒子，不删除，可撤回。"), "AI 弹窗说明简短平实");
 const disabledMsg = "智能增强未开启，请先到设置里开启";
 check(
   aiRs.includes(disabledMsg) && mockTs.includes(disabledMsg) && managerTs.includes(disabledMsg),

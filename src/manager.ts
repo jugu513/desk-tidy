@@ -237,7 +237,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     wrap.innerHTML = `
       <div class="modal-box modal-form ai-modal" role="dialog" aria-modal="true">
         <h3>智能增强</h3>
-        <p class="ai-tip">选中盒子，确认后执行；只整理该盒子，不删除，可撤回。</p>
+        <p class="ai-tip">确认后执行，只整理选中的盒子，不删除，可撤回。</p>
         <label>选择盒子<select class="ai-box" ${enabled && boxes.length ? "" : "disabled"}>${boxOptions || `<option value="">（还没有分区盒子）</option>`}</select></label>
         <label>整理指令<input type="text" class="ai-input" maxlength="500" placeholder="例如：把文件整理到 文档 文件夹" ${enabled ? "" : "disabled"} /></label>
         <div class="ai-examples">示例：
@@ -531,7 +531,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       <header class="topbar"><div><h1>归档</h1><p class="sub">先预览，确认后移动；只移动，不删除</p></div></header>
       <div class="panel">
         <h3>规则</h3>
-        <p class="panel-sub">默认只处理桌面和公共桌面，不移动文件夹，跳过 desktop.ini 等系统文件。分类条件可加关键词、正则、大小和修改天数。</p>
+        <p class="panel-sub">只处理桌面（可选公共桌面），不移动文件夹，跳过 desktop.ini 等系统文件。</p>
         <p class="rule-readback" id="rule-readback">${escapeHtml(describeRules(r))}</p>
         <label class="switch-row"><div><b>按扩展名归类</b><span>按下面的分类移动到对应文件夹</span></div><input type="checkbox" id="rule-by-ext" ${r.by_ext ? "checked" : ""} /></label>
         <label class="switch-row"><div><b>按修改时间归档</b><span>超过指定天数没修改的文件，优先移到归档文件夹</span></div><input type="checkbox" id="rule-by-time" ${r.by_time ? "checked" : ""} /></label>
@@ -554,7 +554,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       </div>
       <div class="panel">
         <div class="panel-head"><h3>预览</h3><button class="btn" id="preview-btn">${iconSvg("search", 14)} 预览将移动的文件</button></div>
-        <p class="panel-sub">预览只读，不动文件。重名处理：${policyLabel(policy)}（设置 → 通用可改）。${policyHint}</p>
+        <p class="panel-sub">预览只读，不动文件。重名处理：${policyLabel(policy)}（设置 → 通用可改）${policy === "overwrite" ? `。${policyHint}` : ""}</p>
         <div id="preview-area">${previewHtml()}</div>
       </div>`;
   }
@@ -1150,7 +1150,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     wrap.innerHTML = `
       <div class="modal-box shortcut-modal" role="dialog" aria-modal="true">
         <h3>失效的快捷方式（${list.length} 个）</h3>
-        <p>这些快捷方式指向的文件或目录已经不存在。只会移动到桌面的 _失效快捷方式 文件夹，写入移动日志，可以撤销，不删除。</p>
+        <p>这些快捷方式指向的文件或目录已经不存在，将移到桌面的 _失效快捷方式 文件夹，可撤销，不删除。</p>
         <ul class="modal-list shortcut-list">${list
           .map((s) => `<li><b>${escapeHtml(s.name)}</b><span class="shortcut-target">${escapeHtml(s.target || "（没有目标）")}</span></li>`)
           .join("")}</ul>

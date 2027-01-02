@@ -504,7 +504,7 @@ try {
   await page.click('[data-act="ai-enhance"]');
   await page.waitForSelector(".ai-modal");
   check((await page.locator(".ai-modal h3").textContent()) === "智能增强", "打开 智能增强弹窗");
-  check((await page.locator(".ai-tip").textContent()).includes("选中盒子，确认后执行"), "AI 弹窗说明简短平实");
+  check((await page.locator(".ai-tip").textContent()).includes("确认后执行，只整理选中的盒子"), "AI 弹窗说明简短平实");
   await page.waitForFunction(() => (document.querySelector(".ai-history-list")?.textContent || "").includes("还没有操作记录。"));
   check(true, "AI 操作记录为空时提示简短");
   const modalStyle = await page.evaluate(() => {
