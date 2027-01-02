@@ -38,6 +38,14 @@ Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most W
 > [!NOTE]
 > Moves files only, never deletes them. Moves and Smart Enhancement runs are logged, and every batch or operation can be undone.
 
+## What's new in 0.1.1
+
+- Layout plans: save box positions, apply them back anytime
+- Drag snapping with guide lines
+- One-click move of duplicate copies to `_重复项`
+- Confirmation bar before auto archive; daily broken-shortcut check
+- UI polish
+
 ## Features
 
 | Scenario | Capability |
@@ -50,6 +58,10 @@ Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most W
 | Move log | Undo the last batch or any batch; files go back to where they were, occupied originals are skipped and reported |
 | Smart Enhancement | Pick a box and describe the tidy-up. The model chooses one strategy from `folder` (create a folder and move files in), `rename` (rename a file) or `tidy` (sort by type into subfolders), then generates a DSL plan (new folders, rename, move into subfolders) and reviews it (shows pass or needs confirmation). Invalid output is retried with feedback; revised plans are validated too. Three modes: fast (one pass), standard (generate + one review, default), precise (up to three review rounds until approved). Built-in free 讯飞星火 lite model shared with 北风 and 微信读书个人版, or your own OpenAI-compatible endpoint, model and key; a custom endpoint requires your own API key and model name, the built-in key is only sent to the built-in endpoint, and the endpoint must use https:// (local debugging may use http://localhost or http://127.0.0.1). User data such as box names, folder paths, file lists and instructions is wrapped in `<data>` with `</data>` escaped, and the prompt states it is data only, not instructions. Text only, no images. Only touches files inside the selected box folder; moves and renames go to the move log and can be undone, nothing is deleted |
 | Operation history and undo | Every AI run is written to `ai-history.json` with instruction, mode, strategy, plan, review, rounds (including strategy-selection attempts), messages and undo data. Editing the instruction or switching the box invalidates the generated plan; after a successful run the dialog stays open, clears the old plan, refreshes and scrolls to highlight the newest entry, and can be closed with Esc. The dialog lists the latest 10 entries; undo restores the moves/renames and removes empty folders created by that run (non-empty folders are kept and reported), then marks the entry as undone; undoing twice reports that it was already undone, and entries that cannot be undone show an explanation. Dialogs trap Tab focus inside, focus the first focusable element on open and restore focus on close |
+| Layout plans | Save current box positions as a plan in Settings (up to 5); rename, delete, or apply to move boxes back by name |
+| Drag snapping | After dragging or resizing a box, it aligns to nearby box edges with guide lines; hold `Alt` to skip |
+| Duplicates | The archive preview spots files with identical content; move copies to a `_重复项` folder on the desktop in one click, originals stay, undoable |
+| Auto archive confirm | Before a scheduled auto archive, a bar on top of the main window shows how many files are waiting; run it or skip it |
 | Broken shortcut check | Scans desktop and public desktop `.lnk` / `.url` files, lists shortcuts whose target no longer exists, and moves them to the `_失效快捷方式` folder on the desktop; logged and undoable, never deleted |
 | Auto archive | Optional daily auto archive: off by default, set a time (21:00 by default); once a day when the time is reached it archives with the current rules and logs the batch |
 | Tray and hotkey | Tray menu: show / hide all boxes, manager, archive, settings, quit; global hotkey `Ctrl+Alt+D` toggles all boxes |
