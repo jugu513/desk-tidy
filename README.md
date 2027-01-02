@@ -28,7 +28,7 @@ Windows 绿色 exe，双击直接用，不用安装。只移动文件，不删�
 
 | 版本 | 文件 | 怎么用 |
 |---|---|---|
-| 最新版 | [DeskTidy_0.1.1_win64_portable.zip](https://github.com/jugu513/desk-tidy/releases/latest/download/DeskTidy_0.1.1_win64_portable.zip) | 解压，双击 `DeskTidy.exe` |
+| 最新版 | [DeskTidy_0.1.2_win64_portable.zip](https://github.com/jugu513/desk-tidy/releases/latest/download/DeskTidy_0.1.2_win64_portable.zip) | 解压，双击 `DeskTidy.exe` |
 
 > [!TIP]
 > 下载后可在 PowerShell 里运行 `Get-FileHash .\DeskTidy_0.1.2_win64_portable.zip -Algorithm SHA256`，和发布页 `SHA256SUMS.txt` 里的值对照。

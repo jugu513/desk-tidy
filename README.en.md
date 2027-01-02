@@ -28,10 +28,10 @@ Portable exe, no installer. Moves files only, never deletes them.
 
 | Version | File | How |
 |---|---|---|
-| Latest | [DeskTidy_0.1.1_win64_portable.zip](https://github.com/jugu513/desk-tidy/releases/latest/download/DeskTidy_0.1.1_win64_portable.zip) | Unzip, double-click `DeskTidy.exe` |
+| Latest | [DeskTidy_0.1.2_win64_portable.zip](https://github.com/jugu513/desk-tidy/releases/latest/download/DeskTidy_0.1.2_win64_portable.zip) | Unzip, double-click `DeskTidy.exe` |
 
 > [!TIP]
-> Verify the SHA256 after downloading: `ef313a4c8ce6158a1b63bd515445cc81bf4668293d68639f9d0a487ce06bb940  DeskTidy_0.1.1_win64_portable.zip` (also in `SHA256SUMS.txt`).
+> Verify the download with `Get-FileHash .\DeskTidy_0.1.2_win64_portable.zip -Algorithm SHA256` against `SHA256SUMS.txt` on the release page.
 
 Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most Windows 10).
 
