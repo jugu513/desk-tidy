@@ -945,7 +945,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         boxes: s.boxes.map((b) => boxDto(s, b)),
         rules: s.rules,
         paths: mockPaths(),
-        version: "0.1.1",
+        version: "0.1.2",
       } satisfies T.Bootstrap;
     case "list_boxes":
       return s.boxes.map((b) => boxDto(s, b));

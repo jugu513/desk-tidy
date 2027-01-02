@@ -1,5 +1,5 @@
 export const APP_NAME = "桌面整理";
-export const APP_VERSION = "0.1.1";
+export const APP_VERSION = "0.1.2";
 
 export const AI_BASE_URL_ERROR = "接口地址需使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
 
@@ -24,7 +24,15 @@ export const OTHER_WORKS: { name: string; url: string }[] = [
 
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
-    version: "0.1.1",
+    version: "0.1.2",
+    date: "2027-01-08",
+    items: [
+      "管理窗口支持键盘操作：J / K 移动选中、Enter 显示盒子、E 编辑、Del 删除（带确认）",
+      "界面细节打磨",
+    ],
+  },
+  {
+    version: "0.1.2",
     date: "2027-01-02",
     items: [
       "归档页用一句话回读当前规则（来源、分类方式、目标目录、只移动不删除）",

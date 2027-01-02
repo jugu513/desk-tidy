@@ -77,6 +77,24 @@ try {
   check((await page.locator(".box-item").count()) === 2, "管理窗口显示 2 个示例盒子");
   check((await page.locator(".box-item strong").first().textContent()) === "工作", "第一个盒子名称是 工作");
   check((await page.locator(".box-item .box-path").first().textContent()).includes("Desktop\\工作"), "盒子显示文件夹路径");
+  // 键盘导航：J/K 移动选中，Del 触发删除确认
+  await page.click('.box-item >> nth=0 >> .box-main');
+  await page.waitForTimeout(200);
+  await page.keyboard.press("j");
+  await page.waitForTimeout(120);
+  check(await page.locator('.box-item >> nth=0').evaluate((el) => el.classList.contains("kb-sel")), "J 从头开始选中盒子");
+  await page.keyboard.press("j");
+  await page.waitForTimeout(120);
+  check(await page.locator('.box-item >> nth=1').evaluate((el) => el.classList.contains("kb-sel")), "再按 J 选中下一个盒子");
+  await page.keyboard.press("k");
+  await page.waitForTimeout(120);
+  check(await page.locator('.box-item >> nth=0').evaluate((el) => el.classList.contains("kb-sel")), "K 选中上一个盒子");
+  await page.keyboard.press("Delete");
+  await page.waitForSelector(".modal-mask");
+  check(((await page.locator(".modal-box").textContent()) || "").includes("只删除这个盒子"), "Del 触发删除确认弹窗");
+  await page.click(".modal-mask [data-v='0']");
+  await page.waitForTimeout(150);
+  check((await page.locator(".box-item").count()) === 2, "取消删除后盒子还在");
   const iconAria = await page.evaluate(() => {
     const card = document.querySelector(".box-item");
     const eye = card?.querySelector('[data-act="toggle-visible"]');

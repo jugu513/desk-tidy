@@ -19,6 +19,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
   let selected: Set<string> = new Set();
   let extraDirs: string[] = [];
   let pendingAuto = 0;
+  let kbId = "";
 
   root.innerHTML = `
     <div class="auto-pending hidden" id="auto-pending-bar">
@@ -70,6 +71,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
   // ---------- 分区盒子 ----------
 
   function renderBoxes(): void {
+    if (kbId && !boxes.some((b) => b.id === kbId)) kbId = "";
     const cards = boxes.length
       ? boxes
           .map((b) => {
@@ -78,7 +80,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
               .slice(0, 3)
               .map((f) => `<span class="file-chip">${escapeHtml(f.name)}</span>`)
               .join("");
-            return `<article class="box-item" data-id="${escapeHtml(b.id)}">
+            return `<article class="box-item ${kbId === b.id ? "kb-sel" : ""}" data-id="${escapeHtml(b.id)}">
               <span class="box-swatch" style="background:${c.light.paper};color:${c.light.ink};border-color:${c.light.accent}">${iconSvg("box", 18)}</span>
               <div class="box-main" data-act="show">
                 <div class="box-head">
@@ -1186,6 +1188,50 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
   }
 
   // ---------- 事件 ----------
+
+  function showBoxById(id: string): void {
+    void api.setBoxVisible(id, true).then(refreshBoxes).catch((err) => toast(String(err)));
+  }
+
+  document.addEventListener("keydown", (e) => {
+    const t = e.target as HTMLElement;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (t.matches("input, textarea, select, button") || t.isContentEditable) return;
+    if (document.querySelector(".modal-mask")) return;
+    if (tab !== "boxes" || !boxes.length) return;
+    const idx = boxes.findIndex((b) => b.id === kbId);
+    const key = e.key;
+    if (key === "j" || key === "J" || key === "ArrowDown") {
+      e.preventDefault();
+      kbId = boxes[Math.min(boxes.length - 1, idx < 0 ? 0 : idx + 1)].id;
+      render();
+      root.querySelector(".box-item.kb-sel")?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (key === "k" || key === "K" || key === "ArrowUp") {
+      e.preventDefault();
+      kbId = boxes[Math.max(0, idx < 0 ? 0 : idx - 1)].id;
+      render();
+      root.querySelector(".box-item.kb-sel")?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (idx < 0) return;
+    const id = kbId;
+    if (key === "e" || key === "E") {
+      e.preventDefault();
+      root.querySelector(`.box-item[data-id="${CSS.escape(id)}"] [data-act="edit"]`)?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      return;
+    }
+    if (key === "Delete" || key === "Backspace") {
+      e.preventDefault();
+      root.querySelector(`.box-item[data-id="${CSS.escape(id)}"] [data-act="delete-box"]`)?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      return;
+    }
+    if (key === "Enter" || key === " ") {
+      e.preventDefault();
+      void showBoxById(id);
+    }
+  });
 
   root.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;

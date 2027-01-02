@@ -621,3 +621,6 @@ input, select, textarea {
     transition: none !important; animation: none !important;
   }
 }
+
+/* ---------- 0.1.2 键盘选中态 ---------- */
+.box-item.kb-sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
