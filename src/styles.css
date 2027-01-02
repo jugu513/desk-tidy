@@ -580,3 +580,74 @@ input, select, textarea {
 .layout-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
 .layout-row { display: flex; align-items: center; gap: 8px; }
 .layout-name { flex: 0 0 180px; }
+
+/* ---------- 0.1.1 视觉打磨：分区盒子微交互 ---------- */
+.btn { transition: background .15s, border-color .15s, color .15s, box-shadow .15s, transform .1s; }
+.btn:not(:disabled):hover { transform: translateY(-1px); box-shadow: var(--shadow-sm); }
+.btn:not(:disabled):active { transform: none; box-shadow: none; }
+.btn-primary:not(:disabled):hover { box-shadow: 0 2px 8px color-mix(in srgb, var(--btn-solid) 26%, transparent); }
+.btn-danger:not(:disabled):hover { box-shadow: 0 2px 8px color-mix(in srgb, var(--danger) 28%, transparent); }
+.icon-btn:not(:disabled):hover { transform: translateY(-1px); }
+.icon-btn:active { transform: scale(.92); }
+input, select, textarea { transition: border-color .15s, box-shadow .15s; }
+
+/* 管理窗口：盒子卡片浮起，色块轻转 */
+.box-item { transition: border-color .16s ease, background-color .16s ease, box-shadow .18s ease, transform .18s ease; }
+.box-item:hover { transform: translateY(-2px); box-shadow: var(--shadow); border-color: color-mix(in srgb, var(--accent) 24%, var(--border)); }
+.box-swatch { transition: transform .18s cubic-bezier(.3, .8, .3, 1.2), box-shadow .18s; }
+.box-item:hover .box-swatch { transform: rotate(-4deg) scale(1.05); box-shadow: var(--shadow-sm); }
+.box-actions .btn { opacity: .78; transition: opacity .15s, background .15s, transform .1s, box-shadow .15s; }
+.box-item:hover .box-actions .btn { opacity: 1; }
+.file-chip { transition: background-color .14s, color .14s; }
+.file-chip:hover { background: var(--accent-soft); color: var(--text); }
+.batch-item { transition: box-shadow .18s, border-color .18s; }
+.batch-item:hover { border-color: color-mix(in srgb, var(--border) 60%, var(--muted)); }
+.batch-items summary { transition: color .13s; }
+.batch-items summary:hover { color: var(--accent); }
+.rec-st { transition: transform .14s; }
+.batch-item:hover .rec-st { transform: scale(1.04); }
+
+/* 桌面盒子：拖入时描边呼吸 */
+.box-card { transition: box-shadow .2s ease; }
+.box-card:focus-within { box-shadow: 0 6px 22px rgba(0, 0, 0, .22), 0 0 0 1px color-mix(in srgb, var(--accent, #2b57cc) 30%, var(--line, rgba(0, 0, 0, .08))); }
+.box-card.drag-over { animation: drag-pulse 1.1s ease-in-out infinite; }
+@keyframes drag-pulse {
+  0%, 100% { box-shadow: 0 0 0 2px var(--accent, #2b57cc), 0 4px 16px rgba(0, 0, 0, .2); }
+  50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #2b57cc) 55%, transparent), 0 6px 20px rgba(0, 0, 0, .24); }
+}
+.bar-btn { transition: opacity .15s, background .15s, transform .12s; }
+.bar-btn:hover { transform: scale(1.06); }
+.bar-btn:active { transform: scale(.94); }
+.file-item { transition: background-color .13s ease; }
+.file-item .file-ic { transition: transform .15s cubic-bezier(.3, .8, .3, 1.2); }
+.file-item:hover .file-ic { transform: scale(1.22); }
+.file-item:active .file-name { opacity: .7; }
+
+/* 吸附参考线：出现时轻微流动 */
+.snap-line.on { animation: snap-glow 1.2s ease-in-out infinite; }
+@keyframes snap-glow { 0%, 100% { opacity: .9; } 50% { opacity: .55; } }
+
+/* 自动归档确认条：滑入 */
+.auto-pending { animation: bar-drop .24s cubic-bezier(.2, .8, .3, 1.1); }
+@keyframes bar-drop { from { opacity: 0; transform: translate(-50%, -10px); } to { opacity: 1; transform: translate(-50%, 0); } }
+
+/* 预览表与设置列表 */
+.preview table tr, .preview tbody tr { transition: background-color .13s ease; }
+.preview table tr:hover { background: color-mix(in srgb, var(--accent-soft) 55%, transparent); }
+.layout-row, .dir-row, .exclude-row { transition: background-color .14s ease; }
+.layout-row:hover, .dir-row:hover, .exclude-row:hover { background: var(--panel-2); border-radius: var(--radius-sm); }
+.layout-name { transition: border-color .14s, box-shadow .14s; }
+.check input, .switch-row input[type="checkbox"]:not([data-native]) { transition: transform .12s; }
+.check input:active { transform: scale(.9); }
+
+/* 弹窗与 toast */
+.modal-mask, .zoom-mask { backdrop-filter: blur(2px); }
+#app-toast { transition: opacity .18s, transform .22s cubic-bezier(.2, .8, .3, 1.1); }
+
+@media (prefers-reduced-motion: reduce) {
+  .btn, .icon-btn, .box-item, .box-swatch, .box-card, .bar-btn, .file-item, .file-ic,
+  .batch-item, .rec-st, .snap-line, .auto-pending, .layout-row, .dir-row, .exclude-row,
+  .file-chip, .check input {
+    animation: none !important; transition: none !important;
+  }
+}
